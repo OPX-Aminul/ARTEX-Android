@@ -34,6 +34,9 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_sqlite.sql
+var sqliteSchemaSQL string
+
 const schemaMigrationLockKey int64 = 7337741001
 
 // maxOpenConns is the connection pool cap; see the note in Open. It sits well
@@ -184,7 +187,29 @@ func createDatabaseSQL(name string) string {
 // Open connects, applies the schema (idempotent) and the embedded versioned
 // migrations, and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
+	if isSQLiteDSN(dsn) {
+		return openSQLite(dsn)
+	}
 	return openWithMigrations(dsn, migrationsFS())
+}
+
+// isSQLiteDSN reports whether the caller wants a SQLite database instead of
+// PostgreSQL. Accepted forms:
+//   - ARTEX_DB=sqlite (env switch; dsn is then a file path)
+//   - dsn starts with "sqlite:"
+//   - dsn is a bare path ending in .db / .sqlite / .sqlite3
+func isSQLiteDSN(dsn string) bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_DB")), "sqlite") {
+		return true
+	}
+	if strings.HasPrefix(dsn, "sqlite:") {
+		return true
+	}
+	if strings.Contains(dsn, "://") {
+		return false
+	}
+	l := strings.ToLower(strings.TrimSpace(dsn))
+	return strings.HasSuffix(l, ".db") || strings.HasSuffix(l, ".sqlite") || strings.HasSuffix(l, ".sqlite3")
 }
 
 // openWithMigrations is Open with the migration set as a parameter, so tests
