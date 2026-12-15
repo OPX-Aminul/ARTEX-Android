@@ -99,13 +99,15 @@ def convert_statement(stmt: str) -> str:
             return ""
 
     # Array columns -> JSON text, and their '{}/'[]' defaults -> '[]'.
+    # The JSON decltype lets the SQLite driver hand these columns back as
+    # []byte, which is what database/sql needs for json.RawMessage scans.
     stmt = re.sub(
         r"\b(\w+)(\s+)" + ARRAY_TYPES + r"((?:\s+[^,\n]*?)?\s+DEFAULT\s+)'(?:\{\}|\[\])'",
-        r"\1\2TEXT\3'[]'",
+        r"\1\2JSON\3'[]'",
         stmt,
         flags=re.I,
     )
-    stmt = re.sub(r"\b" + ARRAY_TYPES, "TEXT", stmt, flags=re.I)
+    stmt = re.sub(r"\b" + ARRAY_TYPES, "JSON", stmt, flags=re.I)
 
     # Column types.
     stmt = re.sub(r"\bBIGSERIAL\s+PRIMARY\s+KEY\b", "INTEGER PRIMARY KEY AUTOINCREMENT", stmt, flags=re.I)
@@ -113,7 +115,7 @@ def convert_statement(stmt: str) -> str:
     stmt = re.sub(r"\bBIGSERIAL\b", "INTEGER", stmt, flags=re.I)
     stmt = re.sub(r"\bTIMESTAMPTZ\b", "TIMESTAMP", stmt, flags=re.I)
     stmt = re.sub(r"\bTIMESTAMP\s+WITH\s+TIME\s+ZONE\b", "TIMESTAMP", stmt, flags=re.I)
-    stmt = re.sub(r"\bJSONB\b", "TEXT", stmt, flags=re.I)
+    stmt = re.sub(r"\bJSONB\b", "JSON", stmt, flags=re.I)
     stmt = re.sub(r"\bCIDR\b", "TEXT", stmt, flags=re.I)
     stmt = re.sub(r"\bINET\b", "TEXT", stmt, flags=re.I)
 

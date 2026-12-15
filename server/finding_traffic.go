@@ -66,7 +66,7 @@ func (s *Server) seedFindingTrafficTools() {
 			return
 		}
 		_, err = s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb,true),updated_at=now()
-WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)`, key, name, string(properties[name]))
+WHERE key=$1 AND system AND NOT artex_json_has(COALESCE(schema->'properties','{}'::jsonb), $2)`, key, name, string(properties[name]))
 		if err != nil {
 			log.Printf("[evidence] upgrade tool %s: %v", key, err)
 			return

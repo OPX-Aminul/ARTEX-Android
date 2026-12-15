@@ -560,10 +560,9 @@ func archiveAssetIDsQuery() string {
 UNION SELECT link.asset_id FROM task_asset_links link WHERE link.task_id=$1
 UNION SELECT anchor.asset_id FROM exploration_anchors anchor
       JOIN exploration_nodes node ON node.id=anchor.node_id WHERE node.exploration_id=$2
-UNION SELECT value::bigint FROM findings finding
-      CROSS JOIN LATERAL jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(finding.asset_ids)='array' THEN finding.asset_ids ELSE '[]'::jsonb END
-      ) value WHERE finding.task_id=$1 AND value ~ '^[0-9]+$'`
+UNION SELECT CAST(value AS INTEGER) FROM findings finding,
+      json_each(CASE WHEN json_type(finding.asset_ids)='array' THEN finding.asset_ids ELSE '[]' END) AS value
+      WHERE finding.task_id=$1 AND CAST(value AS TEXT) REGEXP '^[0-9]+$'`
 }
 
 // SnapshotTaskArchive reads one repeatable PostgreSQL snapshot. Task-owned Agent

@@ -181,13 +181,13 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 	}
 	rows, err := q.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, f.name, f.summary, f.severity, f.status,
-		       COALESCE(r.id,0), COALESCE(r.verdict,'')
+		       COALESCE((SELECT r.id FROM finding_retests r
+		           WHERE r.finding_id=f.id AND r.status='completed' AND r.verdict<>''
+		           ORDER BY r.id DESC LIMIT 1),0),
+		       COALESCE((SELECT r.verdict FROM finding_retests r
+		           WHERE r.finding_id=f.id AND r.status='completed' AND r.verdict<>''
+		           ORDER BY r.id DESC LIMIT 1),'')
 		FROM findings f
-		LEFT JOIN LATERAL (
-			SELECT id, verdict FROM finding_retests
-			WHERE finding_id=f.id AND status='completed' AND verdict<>''
-			ORDER BY id DESC LIMIT 1
-		) r ON true
 		WHERE f.task_id=$1
 		ORDER BY f.id`, taskID)
 	if err != nil {

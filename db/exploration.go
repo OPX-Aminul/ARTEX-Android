@@ -445,18 +445,58 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // unfinished cells of exactly the reclaimed intents in the same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
 	var n int64
-	err := s.db.QueryRow(`WITH reclaimed AS (
-    UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+	cutoff := nowString(time.Now().Add(-IntentClaimTTL))
+	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
     WHERE exploration_id=$1 AND kind='intent' AND state='running'
-      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
-    RETURNING id
-), released AS (
-    UPDATE coverage_frontier SET state='untested', updated_at=now()
+      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < $2)`, s.expID, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, s.expID)
+	marks := make([]string, len(ids))
+	for i, id := range ids {
+		args = append(args, id)
+		marks[i] = fmt.Sprintf("$%d", i+2)
+	}
+	inList := strings.Join(marks, ",")
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+    WHERE exploration_id=$1 AND id IN (`+inList+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ = res.RowsAffected()
+	if _, err := tx.Exec(`UPDATE coverage_frontier SET state='untested', updated_at=now()
     WHERE task_id=(SELECT id FROM tasks WHERE exploration_id=$1)
-      AND state='running' AND intent_id IN (SELECT id FROM reclaimed)
-)
-SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
-	return n, err
+      AND state='running' AND intent_id IN (`+inList+`)`, args...); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // ReopenIntent flips ONE not-successfully-finished intent (blocked/exhausted/stopped)
@@ -1610,53 +1650,19 @@ type TaskListMetrics struct {
 // by the output alias would sort every activity row of the task.
 const taskListMetricsQuery = `
 		SELECT task.exploration_id,
-		       COALESCE(token_metrics.input_tokens,0),
-		       COALESCE(token_metrics.output_tokens,0),
-		       COALESCE(token_metrics.cache_read_tokens,0),
-		       COALESCE(token_metrics.cache_write_tokens,0),
-		       COALESCE(latest_activity.created_at,0),
-		       COALESCE(goal_metrics.total,0),
-		       COALESCE(goal_metrics.met,0),
-		       COALESCE(intent_metrics.running,0),
-		       COALESCE(finding_metrics.critical,0),
-		       COALESCE(finding_metrics.high,0),
-		       COALESCE(finding_metrics.medium,0),
-		       COALESCE(finding_metrics.low,0)
+		       COALESCE((SELECT SUM(input_tokens) FROM activity WHERE exploration_id=task.exploration_id AND kind='result'),0),
+		       COALESCE((SELECT SUM(output_tokens) FROM activity WHERE exploration_id=task.exploration_id AND kind='result'),0),
+		       COALESCE((SELECT SUM(cache_read_tokens) FROM activity WHERE exploration_id=task.exploration_id AND kind='result'),0),
+		       COALESCE((SELECT SUM(cache_write_tokens) FROM activity WHERE exploration_id=task.exploration_id AND kind='result'),0),
+		       COALESCE((SELECT CAST(unixepoch(created_at) AS INTEGER) FROM activity WHERE exploration_id=task.exploration_id ORDER BY created_at DESC LIMIT 1),0),
+		       COALESCE((SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=task.exploration_id AND kind='goal'),0),
+		       COALESCE((SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=task.exploration_id AND kind='goal' AND state='met'),0),
+		       COALESCE((SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'),0),
+		       COALESCE((SELECT COUNT(*) FROM findings WHERE task_id=task.id AND severity='critical'),0),
+		       COALESCE((SELECT COUNT(*) FROM findings WHERE task_id=task.id AND severity='high'),0),
+		       COALESCE((SELECT COUNT(*) FROM findings WHERE task_id=task.id AND severity='medium'),0),
+		       COALESCE((SELECT COUNT(*) FROM findings WHERE task_id=task.id AND severity='low'),0)
 		FROM tasks task
-		LEFT JOIN LATERAL (
-			SELECT SUM(input_tokens) AS input_tokens,
-			       SUM(output_tokens) AS output_tokens,
-			       SUM(cache_read_tokens) AS cache_read_tokens,
-			       SUM(cache_write_tokens) AS cache_write_tokens
-			FROM activity
-			WHERE exploration_id=task.exploration_id AND kind='result'
-		) token_metrics ON true
-		LEFT JOIN LATERAL (
-			SELECT EXTRACT(EPOCH FROM activity.created_at)::bigint AS created_at
-			FROM activity
-			WHERE activity.exploration_id=task.exploration_id
-			ORDER BY activity.created_at DESC
-			LIMIT 1
-		) latest_activity ON true
-		LEFT JOIN LATERAL (
-			SELECT COUNT(*) AS total,
-			       COUNT(*) FILTER (WHERE state='met') AS met
-			FROM exploration_nodes
-			WHERE exploration_id=task.exploration_id AND kind='goal'
-		) goal_metrics ON true
-		LEFT JOIN LATERAL (
-			SELECT COUNT(*) AS running
-			FROM exploration_nodes
-			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
-		) intent_metrics ON true
-		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE severity='low')      AS low
-			FROM findings
-			WHERE task_id=task.id
-		) finding_metrics ON true
 		WHERE task.deleted_at IS NULL`
 
 // scanTaskListMetrics reads one row of taskListMetricsQuery.

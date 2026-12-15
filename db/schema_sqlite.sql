@@ -44,17 +44,17 @@ CREATE TABLE IF NOT EXISTS assets (
     -- rebuild can never erase a historical manual association.
     company_source  TEXT NOT NULL DEFAULT 'explicit'
                     CHECK (company_source IN ('explicit','scope')),
-    task_ids        TEXT NOT NULL DEFAULT '[]',
+    task_ids        JSON NOT NULL DEFAULT '[]',
     domain          TEXT,
     root_domain     TEXT,
     ip              TEXT,
     c_segment       TEXT,
     port            INTEGER CHECK (port BETWEEN 1 AND 65535),
     icp             TEXT,
-    bound_domains   TEXT  NOT NULL DEFAULT '[]',
-    open_ports      TEXT NOT NULL DEFAULT '[]',
+    bound_domains   JSON  NOT NULL DEFAULT '[]',
+    open_ports      JSON NOT NULL DEFAULT '[]',
     record_type     TEXT,
-    record_value    TEXT,
+    record_value    JSON,
     bundle_id       TEXT,
     app_name        TEXT,
     category        TEXT,
@@ -67,11 +67,11 @@ CREATE TABLE IF NOT EXISTS assets (
     status_code     INTEGER,
     content_length  BIGINT,
     page_title      TEXT,
-    technologies    TEXT  NOT NULL DEFAULT '[]',
-    auth            TEXT NOT NULL DEFAULT '[]',
+    technologies    JSON  NOT NULL DEFAULT '[]',
+    auth            JSON NOT NULL DEFAULT '[]',
     method          TEXT,
-    params          TEXT NOT NULL DEFAULT '[]',
-    extra           TEXT   NOT NULL DEFAULT '{}',
+    params          JSON NOT NULL DEFAULT '[]',
+    extra           JSON   NOT NULL DEFAULT '{}',
     created_at      TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     last_seen       TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at      TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
     kind           TEXT NOT NULL,
-    payload        TEXT NOT NULL DEFAULT '{}',
+    payload        JSON NOT NULL DEFAULT '{}',
     priority       INT  NOT NULL DEFAULT 0,
     state          TEXT NOT NULL DEFAULT 'open',
     origin         TEXT,
@@ -264,7 +264,7 @@ CREATE TABLE IF NOT EXISTS activity (
     is_error           BOOLEAN NOT NULL DEFAULT false,
     summary            TEXT,
     detail             TEXT,
-    metadata           TEXT NOT NULL DEFAULT '{}',
+    metadata           JSON NOT NULL DEFAULT '{}',
     input_tokens       INTEGER,
     output_tokens      INTEGER,
     cache_read_tokens  INTEGER,
@@ -519,7 +519,7 @@ CREATE TABLE IF NOT EXISTS task_archives (
     phase                      TEXT NOT NULL DEFAULT 'queued',
     progress                   INTEGER NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
     error                      TEXT NOT NULL DEFAULT '',
-    warnings                   TEXT NOT NULL DEFAULT '[]',
+    warnings                   JSON NOT NULL DEFAULT '[]',
     format_version             INTEGER NOT NULL DEFAULT 2,
     archive_path               TEXT NOT NULL DEFAULT '',
     sha256                     TEXT NOT NULL DEFAULT '',
@@ -531,10 +531,10 @@ CREATE TABLE IF NOT EXISTS task_archives (
     original_status            TEXT NOT NULL DEFAULT '',
     category_id_snapshot       BIGINT,
     category_name_snapshot     TEXT NOT NULL DEFAULT '',
-    source_task_ids            TEXT NOT NULL DEFAULT '[]',
+    source_task_ids            JSON NOT NULL DEFAULT '[]',
     remaining_timeout_seconds  BIGINT NOT NULL DEFAULT 0,
-    data_counts                TEXT NOT NULL DEFAULT '{}',
-    aggregate_stats            TEXT NOT NULL DEFAULT '{}',
+    data_counts                JSON NOT NULL DEFAULT '{}',
+    aggregate_stats            JSON NOT NULL DEFAULT '{}',
     archived_at                TIMESTAMP,
     requested_at               TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     created_at                 TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -556,7 +556,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
     -- Preset task category; cleared when the category is deleted (same as tasks.category_id, non-blocking).
     category_id     BIGINT REFERENCES task_categories(id) ON DELETE SET NULL,
     -- Preset snapshot of task-level intercept/allow rules (AssetInterceptRuleInput array); poured into the new task when the template is applied.
-    intercept_rules TEXT NOT NULL DEFAULT '[]',
+    intercept_rules JSON NOT NULL DEFAULT '[]',
     created_at  TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at  TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -743,8 +743,8 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     name        TEXT NOT NULL UNIQUE,
     transport   TEXT NOT NULL CHECK (transport IN ('stdio','http','sse')),
     command     TEXT,
-    args        TEXT NOT NULL DEFAULT '[]',
-    env         TEXT NOT NULL DEFAULT '{}',
+    args        JSON NOT NULL DEFAULT '[]',
+    env         JSON NOT NULL DEFAULT '{}',
     url         TEXT,
     enabled     BOOLEAN NOT NULL DEFAULT true,
     insecure    BOOLEAN NOT NULL DEFAULT false,  -- http: skip TLS certificate verification (self-signed cert scenario, issue #108)
@@ -777,7 +777,7 @@ CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     server_id     BIGINT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
     tool_name     TEXT NOT NULL,
     description   TEXT,
-    schema        TEXT,
+    schema        JSON,
     discovered_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     UNIQUE (server_id, tool_name)
 );
@@ -853,11 +853,11 @@ CREATE TABLE IF NOT EXISTS tools (
     key         TEXT PRIMARY KEY,
     system      BOOLEAN NOT NULL DEFAULT true,
     description TEXT    NOT NULL DEFAULT '',
-    schema      TEXT   NOT NULL DEFAULT '{}',
-    agents      TEXT   NOT NULL DEFAULT '[]',
+    schema      JSON   NOT NULL DEFAULT '{}',
+    agents      JSON   NOT NULL DEFAULT '[]',
     enabled     BOOLEAN NOT NULL DEFAULT true,
     kind        TEXT    NOT NULL DEFAULT 'builtin',
-    exec        TEXT   NOT NULL DEFAULT '{}',
+    exec        JSON   NOT NULL DEFAULT '{}',
     deferred    BOOLEAN NOT NULL DEFAULT false,
     updated_at  TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -963,7 +963,7 @@ CREATE TABLE IF NOT EXISTS intercept_pending (
     task_id         TEXT,
     agent_name      TEXT NOT NULL DEFAULT '',
     tool_name       TEXT NOT NULL,
-    tool_input      TEXT NOT NULL DEFAULT '{}',
+    tool_input      JSON NOT NULL DEFAULT '{}',
     status          TEXT NOT NULL DEFAULT 'pending'
                         CHECK (status IN ('pending', 'allowed', 'denied', 'timeout')),
     -- Decision reason: the rule message when a rule hits; the model's short reason (with the [model] prefix) for an LLM fallback decision.
@@ -977,7 +977,7 @@ CREATE INDEX IF NOT EXISTS idx_intercept_pending_status ON intercept_pending(sta
 CREATE INDEX IF NOT EXISTS idx_intercept_pending_task   ON intercept_pending(task_id, created_at DESC);
 
 -- Detail payloads are lazy-loaded; NULL preserves the meaning of legacy history.
-ALTER TABLE intercept_pending ADD COLUMN audit TEXT;
+ALTER TABLE intercept_pending ADD COLUMN audit JSON;
 
 ALTER TABLE intercept_pending ADD COLUMN decision_source TEXT NOT NULL DEFAULT '';
 
@@ -1018,7 +1018,7 @@ CREATE TABLE IF NOT EXISTS target_pins (
     host            TEXT NOT NULL,                  -- normalised name, IP literal or TEXT
     port            INTEGER NOT NULL DEFAULT 0,     -- 0 = port not declared: covers every port of the host
     version         INTEGER NOT NULL DEFAULT 1,
-    pinned_ips      TEXT NOT NULL DEFAULT '[]',   -- canonical, sorted
+    pinned_ips      JSON NOT NULL DEFAULT '[]',   -- canonical, sorted
     resolver        TEXT NOT NULL DEFAULT '',
     resolved_at     TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     status          TEXT NOT NULL DEFAULT 'active', -- active | superseded | revoked
@@ -1045,8 +1045,8 @@ CREATE TABLE IF NOT EXISTS target_gate_exemption_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     changed_at  TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     changed_by  TEXT NOT NULL DEFAULT '',
-    before      TEXT,
-    after       TEXT,
+    before      JSON,
+    after       JSON,
     digest      TEXT NOT NULL DEFAULT ''
 );
 
@@ -1065,7 +1065,7 @@ CREATE TABLE IF NOT EXISTS findings (
     summary     TEXT NOT NULL DEFAULT '',
     evidence    TEXT NOT NULL DEFAULT '',
     worker      TEXT NOT NULL DEFAULT '',
-    asset_ids   TEXT NOT NULL DEFAULT '[]',
+    asset_ids   JSON NOT NULL DEFAULT '[]',
     -- Disposition status: pending / in_progress / confirmed / resolved / fixed /
     -- false_positive / ignored / duplicate / risk_accepted.
     -- No CHECK on the values: old databases rely on the ALTER below to add the column and a CHECK cannot be
@@ -1094,7 +1094,7 @@ CREATE TABLE IF NOT EXISTS finding_retests (
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped')),
     verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','reproduced','fixed','inconclusive')),
     notes TEXT NOT NULL DEFAULT '',
-    snapshot TEXT NOT NULL,
+    snapshot JSON NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     evidence TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
@@ -1194,7 +1194,7 @@ CREATE TABLE IF NOT EXISTS side_question_sessions (
     intent_id BIGINT REFERENCES exploration_nodes(id) ON DELETE CASCADE,
     run_id BIGINT NOT NULL,
     version BIGINT NOT NULL,
-    snapshot TEXT NOT NULL,
+    snapshot JSON NOT NULL,
     generation BIGINT NOT NULL DEFAULT 0,
     CHECK ((conversation_id IS NOT NULL AND task_id IS NULL AND exploration_id IS NULL AND intent_id IS NULL)
         OR (conversation_id IS NULL AND task_id IS NOT NULL AND exploration_id IS NOT NULL))
@@ -1218,11 +1218,11 @@ CREATE TABLE IF NOT EXISTS side_question_requests (
     answer TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),
     error TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL,
+    model JSON NOT NULL,
     snapshot_at TIMESTAMP NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     sequence BIGINT NOT NULL DEFAULT 0,
-    usage TEXT NOT NULL DEFAULT '{}',
+    usage JSON NOT NULL DEFAULT '{}',
     UNIQUE(session_key,generation,client_id)
 );
 
@@ -1231,9 +1231,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_side_request_running ON side_question_requ
 CREATE INDEX IF NOT EXISTS idx_side_requests_history ON side_question_requests(session_key,ordinal DESC);
 
 -- Additive v3 archive fields; old archives restore these as empty objects.
-ALTER TABLE side_question_sessions ADD COLUMN memory TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE side_question_sessions ADD COLUMN memory JSON NOT NULL DEFAULT '{}';
 
-ALTER TABLE side_question_requests ADD COLUMN context_info TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE side_question_requests ADD COLUMN context_info JSON NOT NULL DEFAULT '{}';
 
 -- =====================================================================
 -- Asset interception rules (global blacklist)
@@ -1329,7 +1329,7 @@ CREATE TABLE IF NOT EXISTS notification_channels (
     kind         TEXT NOT NULL,
     enabled      BOOLEAN NOT NULL DEFAULT true,
     -- Credentials (encrypted at rest by db/secrets.go, masked when echoed to the UI; see notify.MaskConfig).
-    -- The six channel kinds differ wildly in fields, so one TEXT column + strict per-kind validation on the Go
+    -- The six channel kinds differ wildly in fields, so one JSON column + strict per-kind validation on the Go
     -- side avoids a pile of NULL columns per channel:
     --   dingtalk {webhook,secret}
     --   feishu   {webhook,secret}
@@ -1337,7 +1337,7 @@ CREATE TABLE IF NOT EXISTS notification_channels (
     --   webhook  {url,method,content_type,headers{},body_template}
     --   telegram {bot_token,chat_id,base_url}
     --   email    {host,port,username,password,from,to[],tls}
-    config       TEXT NOT NULL DEFAULT '{}',
+    config       JSON NOT NULL DEFAULT '{}',
     -- Delivery timing: realtime pushes on hit / digest joins a batch aggregated into one message per the global period.
     mode         TEXT NOT NULL DEFAULT 'realtime',
     -- Filter conditions; every field is optional (absent = no filtering):
@@ -1345,7 +1345,7 @@ CREATE TABLE IF NOT EXISTS notification_channels (
     --   task_ids/asset_ids empty array = unrestricted; non-empty requires a non-empty intersection
     --   vulnclass_include/exclude keyword arrays (case-insensitive substring); empty include = accept all
     --   on_status_change   bool, only meaningful in realtime mode
-    filter       TEXT NOT NULL DEFAULT '{}',
+    filter       JSON NOT NULL DEFAULT '{}',
     -- Per-minute delivery cap; 0 = unlimited. Default 20 matches DingTalk/WeCom official hard limits.
     -- Over-limit messages are not dropped, only deferred to the next tick.
     rate_per_min INTEGER NOT NULL DEFAULT 20,
@@ -1364,7 +1364,7 @@ CREATE TABLE IF NOT EXISTS notification_events (
     -- finding_created | finding_status_changed
     kind       TEXT NOT NULL,
     finding_id BIGINT NOT NULL,
-    snapshot   TEXT NOT NULL,
+    snapshot   JSON NOT NULL,
     -- fan-out idempotence marker: the dispatcher picks undispatched events by this column and sets it true when done.
     -- A column instead of row deletion, so delivery history can trace back to the event.
     fanned_out BOOLEAN NOT NULL DEFAULT false,
@@ -1519,7 +1519,7 @@ ALTER TABLE tasks ADD COLUMN task_mode TEXT NOT NULL DEFAULT 'goal';
 
 ALTER TABLE tasks ADD COLUMN coverage_profile TEXT NOT NULL DEFAULT '';
 
-ALTER TABLE tasks ADD COLUMN coverage_risk_classes TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tasks ADD COLUMN coverage_risk_classes JSON NOT NULL DEFAULT '[]';
 
 ALTER TABLE coverage_ledger ADD COLUMN actor TEXT NOT NULL DEFAULT '';
 
@@ -1634,8 +1634,8 @@ CREATE TABLE IF NOT EXISTS traffic_rewrite_rules (
     enabled    BOOLEAN NOT NULL DEFAULT false,
     phase      TEXT NOT NULL CHECK (phase IN ('request', 'response')),
     priority   INTEGER NOT NULL DEFAULT 0,
-    matchers   TEXT NOT NULL,
-    actions    TEXT NOT NULL,
+    matchers   JSON NOT NULL,
+    actions    JSON NOT NULL,
     note       TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -1648,7 +1648,7 @@ CREATE TABLE IF NOT EXISTS traffic_rewrite_rules (
 CREATE TABLE IF NOT EXISTS activity_outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     exploration_id BIGINT NOT NULL,
-    payload TEXT NOT NULL,
+    payload JSON NOT NULL,
     last_error TEXT,
     attempts INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -1664,7 +1664,7 @@ CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, 
 -- were applied. Excluded from the content-addressed snapshot ID.
 ALTER TABLE traffic_evidence_snapshots ADD COLUMN rewritten boolean NOT NULL DEFAULT false;
 
-ALTER TABLE traffic_evidence_snapshots ADD COLUMN rewrite_rule_ids TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN rewrite_rule_ids JSON NOT NULL DEFAULT '[]';
 
 -- Opt-in per-call LLM context size telemetry (ARTEX_CONTEXT_TELEMETRY=1).
 -- Records only byte sizes, counts, token usage, and metadata — never any
@@ -1739,7 +1739,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_judge_ts
 -- Constrained Go tampering hooks of the capture proxy (P4.2). Global
 -- configuration: neither table is part of a task archive.
 --
--- source (TEXT) and matchers (TEXT) on BOTH traffic_tamper_hooks and
+-- source (TEXT) and matchers (JSON) on BOTH traffic_tamper_hooks and
 -- traffic_tamper_hook_versions are sealed at rest by db/secrets.go because a
 -- hook can carry a hardcoded secret (for example an HMAC signing key).
 --
@@ -1751,7 +1751,7 @@ CREATE TABLE IF NOT EXISTS traffic_tamper_hooks (
     enabled       BOOLEAN NOT NULL DEFAULT false,
     phase         TEXT NOT NULL CHECK (phase IN ('request', 'response')),
     priority      INTEGER NOT NULL DEFAULT 0,
-    matchers      TEXT NOT NULL DEFAULT '{}',
+    matchers      JSON NOT NULL DEFAULT '{}',
     source        TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     version       INTEGER NOT NULL DEFAULT 1,
@@ -1767,7 +1767,7 @@ CREATE TABLE IF NOT EXISTS traffic_tamper_hook_versions (
     name          TEXT NOT NULL,
     phase         TEXT NOT NULL CHECK (phase IN ('request', 'response')),
     priority      INTEGER NOT NULL DEFAULT 0,
-    matchers      TEXT NOT NULL DEFAULT '{}',
+    matchers      JSON NOT NULL DEFAULT '{}',
     source        TEXT NOT NULL,
     source_sha256 TEXT NOT NULL,
     note          TEXT NOT NULL DEFAULT '',
@@ -1800,8 +1800,8 @@ CREATE TABLE IF NOT EXISTS chat_bridges (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     kind           TEXT NOT NULL UNIQUE,
     enabled        BOOLEAN NOT NULL DEFAULT false,
-    config         TEXT NOT NULL DEFAULT '{}',
-    allowed_chats  TEXT NOT NULL DEFAULT '[]',
+    config         JSON NOT NULL DEFAULT '{}',
+    allowed_chats  JSON NOT NULL DEFAULT '[]',
     poll_offset    BIGINT NOT NULL DEFAULT 0,
     config_version BIGINT NOT NULL DEFAULT 1,
     created_at     TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -1816,7 +1816,7 @@ CREATE TABLE IF NOT EXISTS chat_bridges (
 -- this list everyone added to an allowed group, now or later, would get the
 -- control the bot gives over tasks. A private chat needs no entry, because
 -- its chat id is the user. An empty list refuses every group message.
-ALTER TABLE chat_bridges ADD COLUMN allowed_users TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE chat_bridges ADD COLUMN allowed_users JSON NOT NULL DEFAULT '[]';
 
 -- chat_bridge_chats keeps the task a chat selected with /task, so the
 -- selection survives a restart. Deleting the task or the bridge removes it.

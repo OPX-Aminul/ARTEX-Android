@@ -251,7 +251,7 @@ func (s *Server) seedFindingVerificationSchema() {
 			continue
 		}
 		_, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb,true),updated_at=now()
-WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)`, "update_finding_report", name, string(properties[name]))
+WHERE key=$1 AND system AND NOT artex_json_has(COALESCE(schema->'properties','{}'::jsonb), $2)`, "update_finding_report", name, string(properties[name]))
 		if err != nil {
 			log.Printf("[verification] upgrade update_finding_report.%s: %v", name, err)
 		}
@@ -286,7 +286,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 				continue
 			}
 			_, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb,true),updated_at=now()
-WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)`, "report_finding", name, string(properties[name]))
+WHERE key=$1 AND system AND NOT artex_json_has(COALESCE(schema->'properties','{}'::jsonb), $2)`, "report_finding", name, string(properties[name]))
 			if err != nil {
 				log.Printf("[evidence] upgrade report_finding.%s: %v", name, err)
 			}

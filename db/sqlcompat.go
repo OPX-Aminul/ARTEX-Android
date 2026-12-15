@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +63,34 @@ func registerSQLiteDriver() error {
 			sqlite.RegisterScalarFunction("pg_advisory_lock", -1, sqliteTrue),
 			sqlite.RegisterScalarFunction("pg_advisory_unlock", -1, sqliteTrue),
 			sqlite.RegisterScalarFunction("pg_advisory_xact_lock", -1, sqliteTrue),
+			// Array / JSONB stand-ins (see sqlcompat_udf.go).
+			sqlite.RegisterScalarFunction("artex_array_has", 2, udfArrayHas),
+			sqlite.RegisterScalarFunction("artex_array_merge", 2, udfArrayMerge),
+			sqlite.RegisterScalarFunction("artex_array_append", 2, udfArrayAppend),
+			sqlite.RegisterScalarFunction("artex_array_remove", 2, udfArrayRemove),
+			sqlite.RegisterScalarFunction("array_to_json", 1, udfArrayToJSON),
+			sqlite.RegisterScalarFunction("array_append", 2, udfArrayAppend),
+			sqlite.RegisterScalarFunction("array_remove", 2, udfArrayRemove),
+			sqlite.RegisterScalarFunction("artex_merge_ports", 2, udfMergePorts),
+			sqlite.RegisterScalarFunction("artex_append_port", 2, udfAppendPort),
+			sqlite.RegisterScalarFunction("artex_merge_auth", 2, udfMergeAuth),
+			sqlite.RegisterScalarFunction("artex_merge_params", 2, udfMergeParams),
+			sqlite.RegisterScalarFunction("artex_to_jsonb", 1, udfToJSONB),
+			sqlite.RegisterScalarFunction("artex_jsonb_set", -1, udfJSONBSet),
+			sqlite.RegisterScalarFunction("artex_json_has", 2, udfJSONHas),
+			sqlite.RegisterScalarFunction("artex_json_merge", 2, udfJSONMerge),
+			sqlite.RegisterScalarFunction("greatest", -1, udfGreatest),
+			sqlite.RegisterScalarFunction("least", -1, udfLeast),
+			sqlite.RegisterScalarFunction("concat", -1, udfConcat),
+			sqlite.RegisterScalarFunction("to_char", 2, udfToChar),
+			sqlite.RegisterScalarFunction("date_trunc", 2, udfDateTrunc),
+			sqlite.RegisterScalarFunction("artex_ago", 1, udfAgo),
+			sqlite.RegisterScalarFunction("try_inet", 1, udfTryInet),
+			sqlite.RegisterScalarFunction("artex_inet_contains", 2, udfInetContains),
+			sqlite.RegisterScalarFunction("regexp_replace", -1, udfRegexpReplace),
+			sqlite.RegisterScalarFunction("right", 2, udfRight),
+			sqlite.RegisterScalarFunction("left", 2, udfLeft),
+			sqlite.RegisterScalarFunction("masklen", 1, udfMasklen),
 		)
 		if registerSQLiteErr == nil {
 			// The registered scalar functions live on the driver instance that
@@ -158,7 +187,10 @@ func (c *sqliteCompatConn) QueryContext(ctx context.Context, query string, args 
 	a := normalizeArgs(args)
 	if qc, ok := c.Conn.(driver.QueryerContext); ok {
 		rows, err := qc.QueryContext(ctx, q, a)
-		return rows, wrapSQLErr(err, q)
+		if err != nil {
+			return nil, wrapSQLErr(err, q)
+		}
+		return newCompatRows(rows), nil
 	}
 	st, err := c.Prepare(q)
 	if err != nil {
@@ -166,9 +198,17 @@ func (c *sqliteCompatConn) QueryContext(ctx context.Context, query string, args 
 	}
 	defer st.Close()
 	if si, ok := st.(driver.StmtQueryContext); ok {
-		return si.QueryContext(ctx, a)
+		rows, err := si.QueryContext(ctx, a)
+		if err != nil {
+			return nil, wrapSQLErr(err, q)
+		}
+		return newCompatRows(rows), nil
 	}
-	return st.Query(toValues(a))
+	rows, err := st.Query(toValues(a))
+	if err != nil {
+		return nil, wrapSQLErr(err, q)
+	}
+	return newCompatRows(rows), nil
 }
 
 func (c *sqliteCompatConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
@@ -176,6 +216,55 @@ func (c *sqliteCompatConn) BeginTx(ctx context.Context, opts driver.TxOptions) (
 		return bt.BeginTx(ctx, opts)
 	}
 	return c.Conn.Begin() //nolint:staticcheck // fallback for drivers without ConnBeginTx
+}
+
+// CheckNamedValue lets database/sql hand slice arguments to the driver so
+// encodeArg can turn them into JSON arrays. It also performs the standard
+// scalar conversions the default converter would do.
+func (c *sqliteCompatConn) CheckNamedValue(nv *driver.NamedValue) error {
+	switch v := nv.Value.(type) {
+	case nil, bool, int64, float64, string, []byte, time.Time:
+		return nil
+	case int:
+		nv.Value = int64(v)
+	case int8:
+		nv.Value = int64(v)
+	case int16:
+		nv.Value = int64(v)
+	case int32:
+		nv.Value = int64(v)
+	case uint:
+		nv.Value = int64(v)
+	case uint8:
+		nv.Value = int64(v)
+	case uint16:
+		nv.Value = int64(v)
+	case uint32:
+		nv.Value = int64(v)
+	case uint64:
+		nv.Value = int64(v)
+	case float32:
+		nv.Value = float64(v)
+	case []int64, []int, []int32, []string, []float64:
+		return nil
+	case json.RawMessage:
+		nv.Value = []byte(v)
+	case *int64:
+		if v != nil {
+			nv.Value = *v
+		} else {
+			nv.Value = nil
+		}
+	case *string:
+		if v != nil {
+			nv.Value = *v
+		} else {
+			nv.Value = nil
+		}
+	default:
+		return driver.ErrSkip
+	}
+	return nil
 }
 
 func (c *sqliteCompatConn) Ping(ctx context.Context) error {
@@ -205,9 +294,118 @@ func normalizeArgs(args []driver.NamedValue) []driver.NamedValue {
 		if t, ok := a.Value.(time.Time); ok {
 			a.Value = nowString(t)
 		}
+		a.Value = encodeArg(a.Value)
 		out[i] = a
 	}
 	return out
+}
+
+// encodeArg turns Go slices into JSON array text and PostgreSQL array literals
+// into JSON array text, because SQLite stores array columns as JSON.
+func encodeArg(v driver.Value) driver.Value {
+	switch x := v.(type) {
+	case []int64:
+		b, _ := json.Marshal(x)
+		if x == nil {
+			return "[]"
+		}
+		return string(b)
+	case []int:
+		if x == nil {
+			return "[]"
+		}
+		b, _ := json.Marshal(x)
+		return string(b)
+	case []int32:
+		if x == nil {
+			return "[]"
+		}
+		b, _ := json.Marshal(x)
+		return string(b)
+	case []float64:
+		if x == nil {
+			return "[]"
+		}
+		b, _ := json.Marshal(x)
+		return string(b)
+	case []string:
+		if x == nil {
+			return "[]"
+		}
+		b, _ := json.Marshal(x)
+		return string(b)
+	case string:
+		if j, ok := pgArrayToJSON(x); ok {
+			return j
+		}
+		return x
+	}
+	return v
+}
+
+type sqliteCompatRows struct {
+	driver.Rows
+	types []string
+}
+
+func newCompatRows(r driver.Rows) driver.Rows {
+	cr := &sqliteCompatRows{Rows: r}
+	if ct, ok := r.(driver.RowsColumnTypeDatabaseTypeName); ok {
+		cols := r.Columns()
+		cr.types = make([]string, len(cols))
+		for i := range cols {
+			cr.types[i] = strings.ToUpper(strings.TrimSpace(ct.ColumnTypeDatabaseTypeName(i)))
+		}
+	}
+	return cr
+}
+
+// Next converts text values of JSON-declared columns to []byte so that both
+// json.RawMessage and []byte destinations scan without error.
+func (r *sqliteCompatRows) Next(dest []driver.Value) error {
+	if err := r.Rows.Next(dest); err != nil {
+		return err
+	}
+	for i, v := range dest {
+		if i >= len(r.types) {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		switch r.types[i] {
+		case "JSON":
+			dest[i] = []byte(s)
+		case "":
+			// Expression columns have no declared type. modernc returns
+			// timestamps from expressions (CURRENT_TIMESTAMP, MAX(ts), ...) as
+			// text; turn them back into time.Time so *time.Time scans work.
+			if t, ok := parseSQLiteTimestamp(s); ok {
+				dest[i] = t
+			}
+		}
+	}
+	return nil
+}
+
+func parseSQLiteTimestamp(s string) (time.Time, bool) {
+	if len(s) < 19 || !(strings.HasPrefix(s, "20") || strings.HasPrefix(s, "19")) {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		"2006-01-02T15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05.000Z",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func toValues(args []driver.NamedValue) []driver.Value {
@@ -279,13 +477,86 @@ var (
 	reUpdAlias  = regexp.MustCompile(`(?i)^(\s*UPDATE\s+)(\w+)(\s+)(\w+)(\s+SET\b)`)
 	reCastTail  = regexp.MustCompile(`^::\s*(?:double\s+precision|character\s+varying|timestamp\s+(?:with|without)\s+time\s+zone|time\s+(?:with|without)\s+time\s+zone|bit\s+varying|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?(?:\[\])?`)
 	reCastFloat = regexp.MustCompile(`(?i)::\s*(?:double\s+precision|float8|float4|float|real|numeric|decimal)\b`)
+
+	reJSONBSet            = regexp.MustCompile(`(?i)\bjsonb_set\s*\(`)
+	reToJSONB             = regexp.MustCompile(`(?i)\bto_jsonb\s*\(`)
+	reBuildObject         = regexp.MustCompile(`(?i)\bjsonb_build_object\s*\(`)
+	reBuildArray          = regexp.MustCompile(`(?i)\bjsonb_build_array\s*\(`)
+	reJSONBAgg            = regexp.MustCompile(`(?i)\bjsonb_agg\s*\(`)
+	reJSONBObjAgg         = regexp.MustCompile(`(?i)\bjsonb_object_agg\s*\(`)
+	reArrLength           = regexp.MustCompile(`(?i)\bjsonb_array_length\s*\(`)
+	reTypeof              = regexp.MustCompile(`(?i)\bjsonb?_typeof\s*\(`)
+	reStringAgg           = regexp.MustCompile(`(?i)\bstring_agg\s*\(`)
+	reArraySelect         = regexp.MustCompile(`(?is)\(\s*SELECT\s+ARRAY\s*\(\s*SELECT\s+DISTINCT\s+unnest\s*\(\s*([^()|]+?)\s*\|\|\s*([^()]+?)\s*\)\s*\)\s*\)`)
+	reArrayParam          = regexp.MustCompile(`(?i)\bARRAY\s*\[\s*(\$\d+)\s*(?:::\s*[A-Za-z_][\w\[\]\s]*)?\]`)
+	reAnyOp               = regexp.MustCompile(`(?i)([\w.$]+)\s*(=|<>|!=)\s*ANY\s*\(\s*([\w.$]+)\s*(?:::\s*[A-Za-z_][\w\[\]\s]*)?\)`)
+	reArrayLiteral        = regexp.MustCompile(`(?i)\bARRAY\s*\[([^\]]*)\]`)
+	reBigSerialPK         = regexp.MustCompile(`(?i)\b(?:BIG)?SERIAL\s+PRIMARY\s+KEY\b`)
+	reTimestamptz         = regexp.MustCompile(`(?i)\bTIMESTAMPTZ\b|\bTIMESTAMP\s+WITH\s+TIME\s+ZONE\b`)
+	reJsonbWord           = regexp.MustCompile(`(?i)\bJSONB\b`)
+	reDefaultNow          = regexp.MustCompile(`(?i)\bDEFAULT\s+now\s*\(\s*\)`)
+	reExtractEpoch        = regexp.MustCompile(`(?i)extract\s*\(\s*epoch\s+from\s+now\s*\(\s*\)\s*\)`)
+	reAddColIfNE          = regexp.MustCompile(`(?i)(ALTER\s+TABLE\s+\w+\s+ADD\s+COLUMN)\s+IF\s+NOT\s+EXISTS`)
+	reAtTimeZone          = regexp.MustCompile(`(?i)\s+AT\s+TIME\s+ZONE\s+'UTC'`)
+	reExtractEpochFrom    = regexp.MustCompile(`(?i)extract\s*\(\s*epoch\s+from\s+((?:[^()]|\([^()]*\))+?)\s*\)`)
+	reGroupConcatDistinct = regexp.MustCompile(`(?i)group_concat\s*\(\s*DISTINCT\s+([^,()]+?)\s*,\s*'[^']*'\s*\)`)
+	reNowMinusInterval    = regexp.MustCompile(`(?i)now\s*\(\s*\)\s*-\s*\(\s*(\$\d+)\s*\*\s*interval\s+'1\s+day'\s*\)`)
+	reInetContains        = regexp.MustCompile(`([\w.]+)\s*>>=\s*([\w.$]+(?:\s*\([^()]*\))?)`)
+	reInetContainedBy     = regexp.MustCompile(`([\w.]+)\s*<<=\s*([\w.$]+(?:\s*\([^()]*\))?)`)
 )
+
+// preRewrite handles function-name spellings and array/ANY patterns before the
+// literal-safe edit pass. These spellings do not occur inside string literals in
+// the engine's SQL text.
+func preRewrite(q string) string {
+	q = reAtTimeZone.ReplaceAllString(q, "")
+	q = reGroupConcatDistinct.ReplaceAllString(q, "group_concat(DISTINCT $1)")
+	q = reExtractEpochFrom.ReplaceAllString(q, "CAST(unixepoch($1, 'subsec') AS INTEGER)")
+	q = reInetContains.ReplaceAllString(q, "artex_inet_contains($1, $2)")
+	q = reInetContainedBy.ReplaceAllString(q, "artex_inet_contains($2, $1)")
+	q = reAddColIfNE.ReplaceAllString(q, "$1")
+	q = reDefaultNow.ReplaceAllString(q, "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+	q = reExtractEpoch.ReplaceAllString(q, "(CAST(strftime('%s','now') AS INTEGER))")
+	q = reBigSerialPK.ReplaceAllString(q, "INTEGER PRIMARY KEY AUTOINCREMENT")
+	q = reTimestamptz.ReplaceAllString(q, "TIMESTAMP")
+	q = reJsonbWord.ReplaceAllString(q, "JSON")
+	q = reJSONBSet.ReplaceAllString(q, "artex_jsonb_set(")
+	q = reToJSONB.ReplaceAllString(q, "artex_to_jsonb(")
+	q = reBuildObject.ReplaceAllString(q, "json_object(")
+	q = reBuildArray.ReplaceAllString(q, "json_array(")
+	q = reJSONBObjAgg.ReplaceAllString(q, "json_group_object(")
+	q = reJSONBAgg.ReplaceAllString(q, "json_group_array(")
+	q = reArrLength.ReplaceAllString(q, "json_array_length(")
+	q = reTypeof.ReplaceAllString(q, "json_type(")
+	q = reStringAgg.ReplaceAllString(q, "group_concat(")
+	q = reNowMinusInterval.ReplaceAllString(q, "artex_ago($1)")
+	q = reGroupConcatDistinct.ReplaceAllString(q, "group_concat(DISTINCT $1)")
+	q = reArraySelect.ReplaceAllString(q, "artex_array_merge($1, $2)")
+	q = reAnyOp.ReplaceAllStringFunc(q, func(m string) string {
+		sm := reAnyOp.FindStringSubmatch(m)
+		lhs, op, rhs := sm[1], sm[2], sm[3]
+		if op == "=" {
+			return "artex_array_has(" + rhs + ", " + lhs + ")"
+		}
+		return "(NOT artex_array_has(" + rhs + ", " + lhs + "))"
+	})
+	q = reArrayParam.ReplaceAllString(q, "json_array($1)")
+	q = reArrayLiteral.ReplaceAllStringFunc(q, func(m string) string {
+		sm := reArrayLiteral.FindStringSubmatch(m)
+		if strings.TrimSpace(sm[1]) == "" {
+			return "json_array()"
+		}
+		return "json_array(" + sm[1] + ")"
+	})
+	return q
+}
 
 // rewriteSQL converts PostgreSQL SQL spellings into SQLite ones.
 func rewriteSQL(q string) string {
 	if q == "" {
 		return q
 	}
+	q = preRewrite(q)
 	// Whole-statement rewrites that are easy outside literals.
 	if m := reUpdAlias.FindStringSubmatch(q); m != nil && !strings.EqualFold(strings.ToUpper(m[4]), "AS") {
 		// UPDATE tbl alias SET ... -> UPDATE tbl AS alias SET ...
@@ -329,16 +600,21 @@ func rewriteSQL(q string) string {
 	}
 	// FOR UPDATE / FOR SHARE ... -> removed
 	for _, loc := range reForLock.FindAllStringIndex(codeStr, -1) {
-		// make sure the match is entirely code
-		ok := true
-		for k := loc[0]; k < loc[1]; k++ {
+		// The body of a string literal is spaces in codeStr, so the leading
+		// \s+ can start inside a literal. Skip the masked prefix and require
+		// the rest of the match to be real code.
+		start := loc[0]
+		for start < loc[1] && !mask[start] {
+			start++
+		}
+		ok := start < loc[1]
+		for k := start; ok && k < loc[1]; k++ {
 			if !mask[k] {
 				ok = false
-				break
 			}
 		}
 		if ok {
-			edits = append(edits, edit{loc[0], loc[1], ""})
+			edits = append(edits, edit{start, loc[1], ""})
 		}
 	}
 	// ::type cast -> removed (walk code positions)
@@ -438,7 +714,14 @@ func openSQLite(dsn string) (*DB, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("apply sqlite schema: %w", err)
 	}
-	d := &DB{sqlDB}
+	// Migration 0029 seeds the break-glass local user; migrations run DDL only
+	// in the SQLite schema, so seed it here.
+	if _, err := sqlDB.Exec(`INSERT OR IGNORE INTO users (username, display_name, source, is_break_glass)
+VALUES ('ARTEX', 'ARTEX', 'local', 1)`); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("seed break-glass user: %w", err)
+	}
+	d := &DB{DB: sqlDB, sqlite: true}
 	if err := d.seedBuiltins(); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("seed builtins: %w", err)

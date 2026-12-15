@@ -47,7 +47,7 @@ ON CONFLICT (key) DO NOTHING`, key, desc, schema, agents)
 // default toolset on existing DBs.
 func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 	for _, k := range keys {
-		if _, err := d.Exec(`UPDATE tools SET agents = agents || to_jsonb($1::text) WHERE key=$2 AND NOT (agents ? $1)`, agentKey, k); err != nil {
+		if _, err := d.Exec(`UPDATE tools SET agents = artex_array_append(agents, $1) WHERE key=$2 AND NOT artex_array_has(agents, $1)`, agentKey, k); err != nil {
 			return err
 		}
 	}
@@ -58,7 +58,7 @@ func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 // JSONB array — called when a custom agent is deleted so no tool keeps a dangling
 // binding. Uses jsonb `-` (remove array element) guarded by `?` (membership).
 func (d *DB) RemoveAgentFromToolBindings(agentKey string) error {
-	_, err := d.Exec(`UPDATE tools SET agents = agents - $1 WHERE agents ? $1`, agentKey)
+	_, err := d.Exec(`UPDATE tools SET agents = artex_array_remove(agents, $1) WHERE artex_array_has(agents, $1)`, agentKey)
 	return err
 }
 
@@ -66,7 +66,7 @@ func (d *DB) RemoveAgentFromToolBindings(agentKey string) error {
 // used by one-time migrations that change a tool's default binding on existing DBs
 // (SeedTool is first-insert-only, so a changed default never reaches a seeded row).
 func (d *DB) RemoveAgentFromTool(agentKey, toolKey string) error {
-	_, err := d.Exec(`UPDATE tools SET agents = agents - $1 WHERE key=$2 AND agents ? $1`, agentKey, toolKey)
+	_, err := d.Exec(`UPDATE tools SET agents = artex_array_remove(agents, $1) WHERE key=$2 AND artex_array_has(agents, $1)`, agentKey, toolKey)
 	return err
 }
 

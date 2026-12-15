@@ -284,7 +284,7 @@ func (s *Server) upgradeFindingRetestResultSchema(raw []byte) {
 		return
 	}
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','negative_control'],$1::jsonb,true),updated_at=now()
-WHERE key='record_finding_retest_result' AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'negative_control')`, string(prop)); err != nil {
+WHERE key='record_finding_retest_result' AND system AND NOT artex_json_has(COALESCE(schema->'properties','{}'::jsonb), 'negative_control')`, string(prop)); err != nil {
 		log.Printf("[retest] upgrade record_finding_retest_result.negative_control: %v", err)
 	}
 }

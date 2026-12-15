@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Versioned migrations, applied by Open after schema.sql (rules in the package
@@ -209,6 +210,22 @@ func (d *DB) execEmbeddedMigration(name string) error {
 	defer tx.Rollback() //nolint:errcheck
 	if err := coordinateWithSchemaMigration(tx); err != nil {
 		return err
+	}
+	if d.sqlite {
+		for _, stmt := range strings.Split(string(content), ";") {
+			stmt = strings.TrimSpace(stmt)
+			if stmt == "" {
+				continue
+			}
+			if _, err := tx.Exec(stmt); err != nil {
+				msg := strings.ToLower(err.Error())
+				if strings.Contains(msg, "duplicate column name") || strings.Contains(msg, "already exists") {
+					continue
+				}
+				return err
+			}
+		}
+		return tx.Commit()
 	}
 	if _, err := tx.Exec(string(content)); err != nil {
 		return err

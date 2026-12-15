@@ -707,7 +707,7 @@ func (d *DB) NotificationStatsSnapshot(ctx context.Context) (*NotificationStats,
     (SELECT count(*) FROM notification_deliveries WHERE state IN ($1,$2)),
     (SELECT count(*) FROM notification_deliveries WHERE state=$3),
     (SELECT count(*) FROM notification_deliveries WHERE state=$4 AND sent_at >= date_trunc('day', now())),
-    COALESCE((SELECT EXTRACT(EPOCH FROM (now() - min(created_at))) * 1000 FROM notification_deliveries WHERE state=$1), 0)::bigint`,
+    COALESCE((SELECT (unixepoch(now()) - unixepoch(min(created_at))) * 1000 FROM notification_deliveries WHERE state=$1), 0)::bigint`,
 		NotifyStatePending, NotifyStateSending, NotifyStateFailed, NotifyStateSent).
 		Scan(&s.Channels, &s.ChannelsOn, &s.Pending, &s.Failed, &s.SentToday, &s.BacklogAgeMS); err != nil {
 		return nil, err

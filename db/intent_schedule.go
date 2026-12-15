@@ -37,7 +37,7 @@ func normalizeIntentSchedule(payload map[string]any) (map[string]any, error) {
 
 // JSONB comparisons avoid unsafe casts on imported/malformed metadata. An
 // incomplete or invalid schedule remains unclaimable rather than running early.
-const intentReadySQL = `(NOT (payload ? 'not_before') OR
+const intentReadySQL = `(NOT artex_json_has(payload, 'not_before') OR
  (jsonb_typeof(payload->'not_before_unix') = 'number'
  AND payload->'not_before_unix' <= to_jsonb(extract(epoch FROM now()))))`
 

@@ -685,8 +685,8 @@ func (s *Server) seedFactSourceSchema() {
 			return
 		}
 		_, err = s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','facts','items','properties','source'],$1::jsonb,true),updated_at=now()
-WHERE key='record_fact' AND system AND (schema->'properties'->'facts'->'items') ? 'properties'
-  AND NOT(COALESCE(schema->'properties'->'facts'->'items'->'properties','{}'::jsonb) ? 'source')`, string(itemProps["source"]))
+WHERE key='record_fact' AND system AND artex_json_has(schema->'properties'->'facts'->'items', 'properties')
+  AND NOT artex_json_has(COALESCE(schema->'properties'->'facts'->'items'->'properties','{}'::jsonb), 'source')`, string(itemProps["source"]))
 		if err != nil {
 			log.Printf("[facts] upgrade record_fact.source: %v", err)
 		}

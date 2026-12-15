@@ -469,13 +469,13 @@ func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason str
 		res, err = tx.Exec(`
 INSERT INTO company_scope(company_id, kind, domain, raw, reason, approved_by_operator)
 VALUES ($1, 'domain', $2, $3, $4, $5)
-ON CONFLICT ON CONSTRAINT uq_sv2_domain `+onConflict,
+ON CONFLICT (company_id, domain) `+onConflict,
 			companyID, rule.Domain, rule.Raw, reason, approved)
 	case "ip", "cidr":
 		res, err = tx.Exec(`
 INSERT INTO company_scope(company_id, kind, net, raw, reason, approved_by_operator)
 VALUES ($1, $2, $3::cidr, $4, $5, $6)
-ON CONFLICT ON CONSTRAINT uq_sv2_net `+onConflict,
+ON CONFLICT (company_id, net) `+onConflict,
 			companyID, rule.Kind, rule.Net, rule.Raw, reason, approved)
 	case "icp", "keyword":
 		res, err = tx.Exec(`
@@ -529,58 +529,54 @@ WHERE company_source = 'scope'`); err != nil {
 
 	// Domain-based attribution (root_domain exact match).
 	if _, err := tx.Exec(`
-WITH matched AS (
-    SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
-    FROM assets a
-    JOIN company_scope cs ON cs.kind = 'domain' AND a.root_domain = cs.domain
-    WHERE a.company_id IS NULL
-      AND a.type IN ('root_domain','subdomain','service','endpoint')
-      AND a.root_domain IS NOT NULL
-    ORDER BY a.id, length(cs.domain) DESC, cs.company_id
-)
-UPDATE assets a
-SET company_id = matched.company_id, company_source = 'scope'
-FROM matched
-WHERE a.id = matched.asset_id`); err != nil {
+UPDATE assets
+SET company_id = (
+        SELECT cs.company_id FROM company_scope cs
+        WHERE cs.kind = 'domain' AND assets.root_domain = cs.domain
+        ORDER BY length(cs.domain) DESC, cs.company_id LIMIT 1
+    ),
+    company_source = 'scope'
+WHERE company_id IS NULL
+  AND type IN ('root_domain','subdomain','service','endpoint')
+  AND root_domain IS NOT NULL
+  AND EXISTS (SELECT 1 FROM company_scope cs WHERE cs.kind = 'domain' AND assets.root_domain = cs.domain)`); err != nil {
 		return "", err
 	}
 
 	// IP/CIDR attribution for still-unowned assets.
 	if _, err := tx.Exec(`
-WITH matched AS (
-    SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
-    FROM assets a
-    JOIN company_scope cs ON cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
-    WHERE a.company_id IS NULL
-      AND a.type IN ('ip','subdomain','service','endpoint')
-      AND a.ip IS NOT NULL
-    ORDER BY a.id, masklen(cs.net) DESC, cs.company_id
-)
-UPDATE assets a
-SET company_id = matched.company_id, company_source = 'scope'
-FROM matched
-WHERE a.id = matched.asset_id`); err != nil {
+UPDATE assets
+SET company_id = (
+        SELECT cs.company_id FROM company_scope cs
+        WHERE cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(assets.ip)
+        ORDER BY masklen(cs.net) DESC, cs.company_id LIMIT 1
+    ),
+    company_source = 'scope'
+WHERE company_id IS NULL
+  AND type IN ('ip','subdomain','service','endpoint')
+  AND ip IS NOT NULL
+  AND EXISTS (SELECT 1 FROM company_scope cs WHERE cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(assets.ip))`); err != nil {
 		return "", err
 	}
 
 	// Exact normalized ICP attribution after domain/network precedence.
 	if _, err := tx.Exec(`
-WITH matched AS (
-    SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
-    FROM assets a
-    JOIN company_scope cs ON cs.kind = 'icp'
-      AND (
-        lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = cs.value
-        OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
-      )
-	WHERE a.company_id IS NULL
-      AND (COALESCE(a.icp,'') <> '' OR COALESCE(a.app_icp,'') <> '')
-    ORDER BY a.id, cs.company_id
-)
-UPDATE assets a
-SET company_id = matched.company_id, company_source = 'scope'
-FROM matched
-WHERE a.id = matched.asset_id`); err != nil {
+UPDATE assets
+SET company_id = (
+        SELECT cs.company_id FROM company_scope cs
+        WHERE cs.kind = 'icp' AND (
+            lower(regexp_replace(COALESCE(assets.icp,''), '[[:space:]]+', '', 'g')) = cs.value
+            OR lower(regexp_replace(COALESCE(assets.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
+        )
+        ORDER BY cs.company_id LIMIT 1
+    ),
+    company_source = 'scope'
+WHERE company_id IS NULL
+  AND (COALESCE(icp,'') <> '' OR COALESCE(app_icp,'') <> '')
+  AND EXISTS (SELECT 1 FROM company_scope cs WHERE cs.kind = 'icp' AND (
+        lower(regexp_replace(COALESCE(assets.icp,''), '[[:space:]]+', '', 'g')) = cs.value
+        OR lower(regexp_replace(COALESCE(assets.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
+    ))`); err != nil {
 		return "", err
 	}
 	return malformedIPAssetWarning(tx)
