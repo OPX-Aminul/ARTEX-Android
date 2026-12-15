@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -87,10 +88,56 @@ func printBanner(addr string) {
 
 // main maps run's result onto the process exit code. The body lives in a
 // function that can *return* rather than os.Exit, so its own defers still run.
+// configureAndroidNet installs a DNS resolver that dials the servers the Android
+// app passes in ARTEX_DNS_SERVERS. A static Go binary cannot read Android's
+// per-network DNS settings, so without this every hostname lookup fails.
+func configureAndroidNet() {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_DNS_SERVERS"))
+	if raw == "" {
+		return
+	}
+	var servers []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(p); err != nil {
+			p = net.JoinHostPort(p, "53")
+		}
+		servers = append(servers, p)
+	}
+	if len(servers) == 0 {
+		return
+	}
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			if strings.HasPrefix(network, "tcp") {
+				network = "tcp"
+			} else {
+				network = "udp"
+			}
+			d := net.Dialer{Timeout: 3 * time.Second}
+			var lastErr error
+			for _, srv := range servers {
+				conn, err := d.DialContext(ctx, network, srv)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
+
 func main() {
 	// Started as the Bash shim or as an MCP drop command: drop the identity and exec
 	// the real program. It returns only for an ordinary start.
 	server.RunExecShimIfRequested(os.Args)
+	// On Android the app passes the active network's DNS servers in the environment.
+	configureAndroidNet()
 	// Before any listener or child exists: keep the secrets out of /proc/<pid>/environ.
 	server.SealProcessEnv()
 	os.Exit(run())

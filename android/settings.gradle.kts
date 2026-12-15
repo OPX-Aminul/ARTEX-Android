@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "artex-android"
+rootProject.name = "OPX-Damm"
 include(":app")

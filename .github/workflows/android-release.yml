@@ -1,4 +1,4 @@
-name: Android APK Release
+name: OPX Damm APK Release
 
 on:
   push:
@@ -8,9 +8,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: opx-damm-release
+  cancel-in-progress: true
+
 env:
-  ARTEX_VERSION_NAME: "1.0.${{ github.run_number }}"
-  ARTEX_VERSION_CODE: "${{ github.run_number }}"
+  OPX_VERSION_NAME: "1.0.${{ github.run_number }}"
+  OPX_VERSION_CODE: "${{ github.run_number }}"
 
 jobs:
   build:
@@ -53,37 +57,24 @@ jobs:
           mkdir -p ../server/webui/dist
           cp -a out/. ../server/webui/dist/
 
-      - name: Build Go backend for Android arm64
+      - name: Build Go engine for Android arm64
         run: |
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embedui -trimpath \
-            -ldflags "-s -w -X main.version=${ARTEX_VERSION_NAME} -X main.revision=${GITHUB_SHA}" \
+            -ldflags "-s -w -X main.version=${OPX_VERSION_NAME} -X main.revision=${GITHUB_SHA}" \
             -o android/app/src/main/jniLibs/arm64-v8a/libartex.so ./cmd/artex
           rm -rf android/app/src/main/assets/skills
           mkdir -p android/app/src/main/assets
           cp -r skills android/app/src/main/assets/skills
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - name: Use fixed release signing key
         run: |
-          KS="$RUNNER_TEMP/artex-release.p12"
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
-            PASS="$KEYSTORE_PASS"
-          else
-            PASS="artex-android"
-            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias artex \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$PASS" -keypass "$PASS" \
-              -dname "CN=ARTEX Android,O=OPX,C=BD"
-          fi
+          test -f android/opx-release.p12
           {
-            echo "ARTEX_KEYSTORE_PATH=$KS"
-            echo "ARTEX_KEYSTORE_PASSWORD=$PASS"
-            echo "ARTEX_KEY_ALIAS=artex"
-            echo "ARTEX_KEY_PASSWORD=$PASS"
+            echo "OPX_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/opx-release.p12"
+            echo "OPX_KEYSTORE_PASSWORD=opx-damm-release-2026"
+            echo "OPX_KEY_ALIAS=opx"
+            echo "OPX_KEY_PASSWORD=opx-damm-release-2026"
           } >> "$GITHUB_ENV"
 
       - name: Build release APK
@@ -97,17 +88,17 @@ jobs:
           if [ ! -f "$APK" ]; then
             APK=android/app/build/outputs/apk/release/app-release-unsigned.apk
           fi
-          cp "$APK" "dist/artex-android-${ARTEX_VERSION_NAME}.apk"
+          cp "$APK" "dist/opx-damm-${OPX_VERSION_NAME}.apk"
           ls -lh dist
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: android-v${{ github.run_number }}
-          name: ARTEX Android v${{ github.run_number }}
+          tag_name: opx-v${{ github.run_number }}
+          name: OPX Damm v${{ env.OPX_VERSION_NAME }}
           body: |
-            ARTEX Android native build ${{ github.run_number }}.
+            OPX Damm v${{ env.OPX_VERSION_NAME }} (build ${{ github.run_number }}).
 
-            - Backend: Go engine with SQLite storage (no Docker, no PostgreSQL).
-            - App: WebView shell + foreground service running the engine on 127.0.0.1:8787.
-            - Tools: agent commands run through Android's /system/bin/sh; skills are bundled.
+            - App: OPX Damm (package com.opx.damm), WebView shell + foreground service.
+            - Engine: ARTEX Go engine with SQLite storage, built into libartex.so.
+            - Signed with the fixed OPX Damm release key. Updates install over the installed app.
           files: dist/*.apk

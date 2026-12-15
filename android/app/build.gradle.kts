@@ -6,25 +6,32 @@ plugins {
 }
 
 android {
-    namespace = "com.opx.artex"
+    namespace = "com.opx.damm"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.opx.artex"
+        applicationId = "com.opx.damm"
         minSdk = 26
         targetSdk = 34
-        versionCode = (System.getenv("ARTEX_VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("ARTEX_VERSION_NAME") ?: "1.0.0"
+        versionCode = (System.getenv("OPX_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("OPX_VERSION_NAME") ?: "1.0.0"
     }
+
+    // A fixed release key is committed at android/opx-release.p12 so every build
+    // has the same signature and new APKs install over the old app.
+    val defaultKs = rootProject.file("opx-release.p12")
+    val ksPath = System.getenv("OPX_KEYSTORE_PATH")?.takeIf { it.isNotBlank() } ?: defaultKs.absolutePath
+    val ksFile = File(ksPath)
+    val ksPass = System.getenv("OPX_KEYSTORE_PASSWORD") ?: "opx-damm-release-2026"
 
     signingConfigs {
         create("release") {
-            val ks = System.getenv("ARTEX_KEYSTORE_PATH")
-            if (!ks.isNullOrBlank() && File(ks).exists()) {
-                storeFile = File(ks)
-                storePassword = System.getenv("ARTEX_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ARTEX_KEY_ALIAS") ?: "artex"
-                keyPassword = System.getenv("ARTEX_KEY_PASSWORD")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = ksPass
+                keyAlias = System.getenv("OPX_KEY_ALIAS") ?: "opx"
+                keyPassword = System.getenv("OPX_KEY_PASSWORD") ?: ksPass
+                storeType = "PKCS12"
             }
         }
     }
@@ -33,8 +40,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            val ks = System.getenv("ARTEX_KEYSTORE_PATH")
-            if (!ks.isNullOrBlank() && File(ks).exists()) {
+            if (ksFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
