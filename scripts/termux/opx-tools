@@ -1,0 +1,344 @@
+#!/bin/sh
+# opx-tools — install ARTEX and the scanner toolchain it expects, inside the
+# proot-distro Ubuntu install (Android/Termux path, no Docker).
+#
+# The Docker images bake these tools already; the release zip does not, and
+# ARTEX reports "tool not found" without them. This script also downloads and
+# unpacks the newest ARTEX release into /root. Safe to run again: every step
+# skips what is already installed and every download is re-checked.
+#
+# Usage: opx-tools            install everything
+#        opx-tools --check    only report what is present
+#        opx-tools --release  only install or refresh the ARTEX release
+set -eu
+
+BIN_DIR="/usr/local/bin"
+TEMPLATE_DIR="/opt/nuclei-templates"
+WORDLIST_DIR="/opt/wordlists"
+BASE_PACKAGES="ca-certificates curl dnsutils ffuf git gobuster hydra jq netcat-openbsd nikto nmap python3 python3-pip sqlmap tmux unzip whatweb"
+# The curated ffuf wordlists live in the repository, not in the release zip.
+REPO_RAW="${OPX_REPO_RAW:-https://raw.githubusercontent.com/OPX-Aminul/ARTEX/main}"
+# Where the ARTEX release archives live. OPX_ARTEX_TAG pins a tag; the default
+# is the newest release.
+ARTEX_REPO="${OPX_ARTEX_REPO:-BaaRai/ARTEX}"
+ARTEX_TAG="${OPX_ARTEX_TAG:-}"
+# repository:binary pairs that GitHub publishes as linux archives
+GO_TOOLS="projectdiscovery/nuclei:nuclei
+projectdiscovery/httpx:httpx
+projectdiscovery/katana:katana
+projectdiscovery/subfinder:subfinder
+projectdiscovery/naabu:naabu
+projectdiscovery/dnsx:dnsx
+hahwul/dalfox:dalfox"
+
+say() { printf '\n[opx-tools] %s\n' "$*"; }
+warn() { printf '[opx-tools] warning: %s\n' "$*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# release_arch prints the architecture name the release assets use.
+release_arch() {
+	case "$(uname -m)" in
+	aarch64 | arm64) echo arm64 ;;
+	x86_64 | amd64) echo amd64 ;;
+	*) uname -m ;;
+	esac
+}
+
+# latest_tag prints the tag of the newest release without using the GitHub API,
+# which rate-limits shared mobile addresses.
+latest_tag() {
+	curl -fsSI "https://github.com/$1/releases/latest" 2>/dev/null |
+		tr -d '\r' |
+		sed -n 's#^[Ll]ocation: .*/tag/##p' |
+		head -n 1
+}
+
+# release_asset prints the release asset path for the running architecture.
+release_asset() {
+	arch=$(release_arch)
+	curl -fsSL "https://github.com/$1/releases/expanded_assets/$2" 2>/dev/null |
+		grep -o '/[A-Za-z0-9._/-]*releases/download/[^"<> ]*' |
+		grep -E "linux[-_]($arch|aarch64|arm64|x86_64|amd64)[^/]*\.(zip|tar\.gz)$" |
+		grep -viE 'sha256|checksum|\.txt$' |
+		head -n 1
+}
+
+# find_release_home prints the newest unpacked release tree under $1.
+find_release_home() {
+	# The trailing slash keeps a downloaded artex-*.zip out of the answer.
+	ls -d "$1"/artex-*-linux-*/ 2>/dev/null | sed 's#/$##' | sort -V | tail -n 1 || true
+}
+
+# unpack_zip extracts a zip into a directory. A phone install sometimes has no
+# unzip, so python3 and busybox are tried too, and the real error is printed.
+unpack_zip() {
+	archive="$1"
+	dest="$2"
+	log="$dest.log"
+	if have unzip && unzip -qo "$archive" -d "$dest" 2>"$log"; then
+		rm -f "$log"
+		return 0
+	fi
+	if have python3 && python3 -m zipfile -e "$archive" "$dest" >>"$log" 2>&1; then
+		rm -f "$log"
+		return 0
+	fi
+	if have busybox && busybox unzip -qo "$archive" -d "$dest" >>"$log" 2>&1; then
+		rm -f "$log"
+		return 0
+	fi
+	err=$(tr '\n' ' ' <"$log" 2>/dev/null | cut -c1-200 || true)
+	rm -f "$log"
+	if [ -z "$err" ]; then
+		warn "cannot unpack $(basename "$archive"): unzip, python3 and busybox are all missing"
+	else
+		warn "cannot unpack $(basename "$archive"): $err"
+	fi
+	return 1
+}
+
+# install_release downloads and unpacks the ARTEX release into /root when it is
+# not there yet, so the phone install needs no pinned zip URL.
+install_release() {
+	home=$(find_release_home /root)
+	if [ -n "$home" ] && [ -f "$home/start.sh" ]; then
+		printf '  already there: %s\n' "$home"
+		return 0
+	fi
+	tag="$ARTEX_TAG"
+	if [ -z "$tag" ]; then
+		tag=$(latest_tag "$ARTEX_REPO" || true)
+	fi
+	if [ -z "$tag" ]; then
+		warn "cannot find the newest release of $ARTEX_REPO (set OPX_ARTEX_TAG to pick one)"
+		return 1
+	fi
+	asset=$(release_asset "$ARTEX_REPO" "$tag" || true)
+	if [ -z "$asset" ]; then
+		warn "no linux/$(release_arch) archive in $ARTEX_REPO $tag"
+		return 1
+	fi
+	name=$(basename "$asset")
+	# The release needs room for the zip and the unpacked tree.
+	free_kb=$(df -Pk /root 2>/dev/null | awk 'NR==2 {print $4}')
+	case "$free_kb" in
+	'' | *[!0-9]*) : ;;
+	*)
+		if [ "$free_kb" -lt 200000 ]; then
+			warn "/root has $((free_kb / 1024)) MB free; the release needs about 200 MB"
+		fi
+		;;
+	esac
+	for old in /root/.opx-dl.*; do
+		if [ -d "$old" ]; then rm -rf "$old"; fi
+	done
+	printf '  downloading: %s (%s)\n' "$name" "$tag"
+	# Unpack beside /root on the same filesystem, so the finished tree moves
+	# without a second copy.
+	tmp=$(mktemp -d /root/.opx-dl.XXXXXX)
+	file="$tmp/$name"
+	if ! curl -fL --retry 3 --retry-delay 2 -o "$file" "https://github.com$asset"; then
+		warn "download failed: https://github.com$asset"
+		rm -rf "$tmp"
+		return 1
+	fi
+	mkdir -p "$tmp/unpack"
+	unpacked=0
+	case "$file" in
+	*.zip) unpack_zip "$file" "$tmp/unpack" && unpacked=1 ;;
+	*.tar.gz)
+		if tar -xzf "$file" -C "$tmp/unpack"; then
+			unpacked=1
+		else
+			warn "cannot unpack $name"
+		fi
+		;;
+	esac
+	found=""
+	if [ "$unpacked" -eq 1 ]; then
+		found=$(find "$tmp/unpack" -maxdepth 3 -type f -name start.sh | head -n 1)
+	fi
+	if [ -z "$found" ]; then
+		if [ "$unpacked" -eq 1 ]; then
+			warn "$name has no start.sh inside"
+		fi
+		# Keep the download, so a manual unpack is possible.
+		if mv "$file" "/root/$name" 2>/dev/null; then
+			warn "the download is saved as /root/$name"
+		fi
+		rm -rf "$tmp"
+		return 1
+	fi
+	src=$(dirname "$found")
+	dest="/root/$(basename "$src")"
+	if [ -d "$dest" ]; then
+		# Merge into the old tree and delete nothing that is already there.
+		if ! cp -R "$src/." "$dest/"; then
+			warn "cannot write to $dest"
+			rm -rf "$tmp"
+			return 1
+		fi
+	elif ! mv "$src" "$dest"; then
+		warn "cannot move the release to $dest"
+		rm -rf "$tmp"
+		return 1
+	fi
+	rm -rf "$tmp"
+	chmod +x "$dest/start.sh" "$dest/artex" 2>/dev/null || true
+	printf '  installed: %s (%s)\n' "$dest" "$tag"
+}
+
+install_go_tool() {
+	repo="$1"
+	bin="$2"
+	if have "$bin"; then
+		printf '  already there: %s\n' "$bin"
+		return 0
+	fi
+	tag=$(latest_tag "$repo" || true)
+	if [ -z "$tag" ]; then
+		warn "cannot find the newest release of $repo"
+		return 0
+	fi
+	asset=$(release_asset "$repo" "$tag" || true)
+	if [ -z "$asset" ]; then
+		warn "no linux/$(release_arch) archive in $repo $tag"
+		return 0
+	fi
+	tmp=$(mktemp -d)
+	file="$tmp/$(basename "$asset")"
+	if ! curl -fL --retry 3 --retry-delay 2 -o "$file" "https://github.com$asset"; then
+		warn "download failed: $asset"
+		rm -rf "$tmp"
+		return 0
+	fi
+	mkdir -p "$tmp/x"
+	case "$file" in
+	*.zip) unzip -qo "$file" -d "$tmp/x" || true ;;
+	*.tar.gz) tar -xzf "$file" -C "$tmp/x" || true ;;
+	esac
+	found=$(find "$tmp/x" -type f -name "$bin" | head -n 1)
+	if [ -z "$found" ]; then
+		warn "$bin is not inside $(basename "$asset")"
+		rm -rf "$tmp"
+		return 0
+	fi
+	install -m 0755 "$found" "$BIN_DIR/$bin"
+	rm -rf "$tmp"
+	printf '  installed: %s (%s)\n' "$bin" "$tag"
+}
+
+check_only=0
+release_only=0
+case "${1:-}" in
+--check) check_only=1 ;;
+--release) release_only=1 ;;
+-h | --help)
+	sed -n '2,11p' "$0"
+	exit 0
+	;;
+esac
+
+if [ "$check_only" -eq 1 ]; then
+	say "tool status"
+	for name in nmap ffuf sqlmap nikto gobuster whatweb hydra curl jq python3 nuclei httpx katana subfinder naabu dnsx dalfox; do
+		if have "$name"; then
+			printf '  present  %s\n' "$name"
+		else
+			printf '  MISSING  %s\n' "$name"
+		fi
+	done
+	[ -d "$TEMPLATE_DIR" ] && printf '  present  %s\n' "$TEMPLATE_DIR" || printf '  MISSING  %s\n' "$TEMPLATE_DIR"
+	[ -d "$WORDLIST_DIR" ] && printf '  present  %s\n' "$WORDLIST_DIR" || printf '  MISSING  %s\n' "$WORDLIST_DIR"
+	home=$(find_release_home /root)
+	if [ -n "$home" ] && [ -f "$home/start.sh" ]; then
+		printf '  present  %s/start.sh\n' "$home"
+	else
+		printf '  MISSING  /root/artex-*-linux-*/start.sh\n'
+	fi
+	exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] || {
+	echo "opx-tools: run this as root inside the Ubuntu install" >&2
+	exit 1
+}
+
+# --release is what 'opx-hack' calls when /root holds no release: no apt run,
+# only ARTEX itself.
+if [ "$release_only" -eq 1 ]; then
+	say "installing the ARTEX release"
+	install_release || {
+		echo "  the release is still missing; check the phone network and run 'opx-tools --release' again." >&2
+		exit 1
+	}
+	say "done"
+	exit 0
+fi
+
+say "installing packages from apt"
+if have apt-get; then
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get update || warn "apt-get update failed; continuing with the cached lists"
+	# shellcheck disable=SC2086
+	apt-get install -y --no-install-recommends $BASE_PACKAGES || warn "some packages failed to install"
+else
+	warn "apt-get is missing; this does not look like Debian or Ubuntu"
+fi
+
+say "installing scanner binaries for $(release_arch)"
+echo "$GO_TOOLS" | while IFS=: read -r repo bin; do
+	[ -n "$repo" ] || continue
+	install_go_tool "$repo" "$bin"
+done
+
+say "installing the ARTEX release"
+install_release ||
+	warn "the release is missing, so 'opx-hack' cannot start ARTEX; check the phone network and run 'opx-tools --release' again"
+artex_home=$(find_release_home /root)
+
+say "installing nuclei templates"
+if [ -d "$TEMPLATE_DIR/.git" ]; then
+	printf '  already there: %s\n' "$TEMPLATE_DIR"
+elif have git; then
+	git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates "$TEMPLATE_DIR" ||
+		warn "template clone failed; nuclei will start with an empty template set"
+else
+	warn "git is missing, so the templates are not installed"
+fi
+
+say "installing the bundled wordlists"
+mkdir -p "$WORDLIST_DIR"
+if [ -n "$artex_home" ] && [ -d "$artex_home/wordlists" ]; then
+	cp -R "$artex_home/wordlists/." "$WORDLIST_DIR/"
+	printf '  copied from %s/wordlists\n' "$artex_home"
+else
+	# The v0.7.1 release zip carries no top-level wordlists/, so fetch the four
+	# curated lists the skills name from the repository instead.
+	for f in common api subdomains params; do
+		if [ -s "$WORDLIST_DIR/$f.txt" ]; then
+			printf '  already there: %s/%s.txt\n' "$WORDLIST_DIR" "$f"
+			continue
+		fi
+		if curl -fsSL --retry 3 "$REPO_RAW/wordlists/$f.txt" -o "$WORDLIST_DIR/$f.txt"; then
+			printf '  installed: %s/%s.txt\n' "$WORDLIST_DIR" "$f"
+		else
+			warn "could not download $f.txt"
+		fi
+	done
+fi
+
+say "done"
+missing=""
+for name in nmap ffuf sqlmap nuclei httpx katana subfinder dalfox; do
+	have "$name" || missing="$missing $name"
+done
+if [ -n "$missing" ]; then
+	echo "  could not install:$missing"
+	echo "  run 'opx-tools' again later, or download the linux_$(release_arch) release by hand."
+else
+	echo "  every scanner is on PATH."
+fi
+if [ -z "$artex_home" ]; then
+	echo "  ARTEX itself is still missing; run 'opx-tools --release' again with a working network."
+fi

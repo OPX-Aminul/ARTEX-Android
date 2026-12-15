@@ -1,0 +1,93 @@
+#!/bin/sh
+# opx-hack — Ubuntu (proot-distro) side launcher for ARTEX on Android.
+#
+# Starts the ARTEX release binary in the newest /root/artex-<version>-linux-<arch>
+# directory against the PostgreSQL server that runs in Termux. When the release
+# is missing it installs it first with 'opx-tools --release'. Termux cannot
+# drop privileges or run containers, so agent isolation is degraded and the
+# sandbox worker is off. Use this install only on targets you may test.
+#
+# Install: copy this file to /usr/local/bin/opx-hack and make it executable.
+# Usage:   opx-hack                     start ARTEX
+#          opx-hack -addr 0.0.0.0:8787  pass extra flags to artex
+set -eu
+
+ARTEX_HOME="${ARTEX_HOME:-}"
+if [ -z "$ARTEX_HOME" ]; then
+	ARTEX_HOME=$(ls -d /root/artex-*-linux-*/ 2>/dev/null | sed 's#/$##' | sort -V | tail -1)
+fi
+# An unzipped tree can lose the execute bit on shared storage; restore it when the
+# files are there but not runnable, so only a missing install stops the start.
+if [ -n "$ARTEX_HOME" ] && [ -f "$ARTEX_HOME/start.sh" ] && [ ! -x "$ARTEX_HOME/start.sh" ]; then
+	chmod +x "$ARTEX_HOME/start.sh" "$ARTEX_HOME/artex" 2>/dev/null || true
+fi
+# A phone install often stops before the release is unpacked. Install it here
+# instead of asking the user for another step.
+if [ -z "$ARTEX_HOME" ] || [ ! -x "$ARTEX_HOME/start.sh" ]; then
+	if command -v opx-tools >/dev/null 2>&1; then
+		echo "[opx-hack] no ARTEX release in /root; installing it with opx-tools" >&2
+		opx-tools --release || true
+		ARTEX_HOME=$(ls -d /root/artex-*-linux-*/ 2>/dev/null | sed 's#/$##' | sort -V | tail -1)
+		if [ -n "$ARTEX_HOME" ] && [ -f "$ARTEX_HOME/start.sh" ]; then
+			chmod +x "$ARTEX_HOME/start.sh" "$ARTEX_HOME/artex" 2>/dev/null || true
+		fi
+	fi
+fi
+# An earlier run may have left the downloaded zip in /root; unpack it here
+# instead of asking for another step.
+if [ -z "$ARTEX_HOME" ] || [ ! -x "$ARTEX_HOME/start.sh" ]; then
+	for z in /root/artex-*-linux-*.zip; do
+		if [ ! -f "$z" ]; then continue; fi
+		echo "[opx-hack] unpacking $z" >&2
+		if command -v unzip >/dev/null 2>&1; then
+			unzip -qo "$z" -d /root || true
+		elif command -v python3 >/dev/null 2>&1; then
+			python3 -m zipfile -e "$z" /root || true
+		else
+			echo "opx-hack: both unzip and python3 are missing; run: apt install -y unzip" >&2
+		fi
+	done
+	ARTEX_HOME=$(ls -d /root/artex-*-linux-*/ 2>/dev/null | sed 's#/$##' | sort -V | tail -1)
+	if [ -n "$ARTEX_HOME" ] && [ -f "$ARTEX_HOME/start.sh" ]; then
+		chmod +x "$ARTEX_HOME/start.sh" "$ARTEX_HOME/artex" 2>/dev/null || true
+	fi
+fi
+if [ -z "$ARTEX_HOME" ] || [ ! -x "$ARTEX_HOME/start.sh" ]; then
+	echo "opx-hack: ARTEX is not installed under /root and the download failed." >&2
+	echo "opx-hack: check the network, then install it with:" >&2
+	echo "  proot-distro login ubuntu -- opx-tools --release" >&2
+	echo "opx-hack: or unpack a zip you have already downloaded:" >&2
+	echo "  proot-distro login ubuntu -- sh -c 'cd /root && unzip -qo artex-0.7.1-linux-arm64.zip && chmod +x artex-0.7.1-linux-arm64/start.sh'" >&2
+	echo "opx-hack: if unzip is missing: apt install -y unzip python3" >&2
+	exit 1
+fi
+
+export ARTEX_PG_HOST="${ARTEX_PG_HOST:-127.0.0.1}"
+export ARTEX_PG_PORT="${ARTEX_PG_PORT:-5432}"
+export ARTEX_PG_USER="${ARTEX_PG_USER:-artex}"
+export ARTEX_PG_PASSWORD="${ARTEX_PG_PASSWORD:-artexpass}"
+export ARTEX_PG_DBNAME="${ARTEX_PG_DBNAME:-artex}"
+export ARTEX_PG_SSLMODE="${ARTEX_PG_SSLMODE:-disable}"
+export ARTEX_SANDBOX="${ARTEX_SANDBOX:-off}"
+export ARTEX_ALLOW_UNISOLATED="${ARTEX_ALLOW_UNISOLATED:-1}"
+
+# Point the skills at the bundled wordlists and the installed templates, as the
+# Docker images do ($WORDLISTS_DIR=/opt/wordlists, $NUCLEI_TEMPLATES_DIR).
+PATH="/usr/local/bin:$PATH"
+export PATH
+if [ -z "${WORDLISTS_DIR:-}" ]; then
+	for d in /opt/wordlists "$ARTEX_HOME/wordlists"; do
+		if [ -d "$d" ]; then
+			export WORDLISTS_DIR="$d"
+			export FFUF_WORDLISTS_DIR="$d"
+			break
+		fi
+	done
+fi
+if [ -z "${NUCLEI_TEMPLATES_DIR:-}" ] && [ -d /opt/nuclei-templates ]; then
+	export NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates
+fi
+
+cd "$ARTEX_HOME"
+echo "[opx-hack] ARTEX $ARTEX_HOME on http://127.0.0.1:8787 (sandbox off, isolation degraded)"
+exec ./start.sh -exec-uid=-1 -exec-gid=-1 "$@"

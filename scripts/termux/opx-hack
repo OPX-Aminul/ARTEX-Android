@@ -1,0 +1,52 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# opx-hack — Termux side launcher for ARTEX on Android.
+#
+# Termux cannot run the Docker daemon, so ARTEX runs inside a proot-distro
+# Ubuntu install while PostgreSQL runs natively in Termux. This script starts
+# the Termux PostgreSQL server when it is down, then enters the Ubuntu install
+# and runs the Ubuntu side launcher (/usr/local/bin/opx-hack).
+#
+# Install: copy this file to $PREFIX/bin/opx-hack and make it executable.
+# Usage:   opx-hack            start PostgreSQL and ARTEX
+#          opx-hack -addr 0.0.0.0:8787   pass extra flags to artex
+set -eu
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+DATA_DIR="$PREFIX/var/lib/postgresql"
+LOG="$PREFIX/var/log/postgresql.log"
+DISTRO="${OPX_DISTRO:-ubuntu}"
+UBUNTU_LAUNCHER="/usr/local/bin/opx-hack"
+
+command -v proot-distro >/dev/null 2>&1 || {
+	echo "opx-hack: proot-distro is missing; run: pkg install proot-distro" >&2
+	exit 1
+}
+command -v pg_ctl >/dev/null 2>&1 || {
+	echo "opx-hack: PostgreSQL is missing; run: pkg install postgresql" >&2
+	exit 1
+}
+[ -f "$DATA_DIR/PG_VERSION" ] || {
+	echo "opx-hack: no database cluster in $DATA_DIR; run the Termux setup steps in README.md (Option 6)" >&2
+	exit 1
+}
+
+mkdir -p "$(dirname "$LOG")"
+if ! pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null; then
+	echo "[opx-hack] starting PostgreSQL"
+	pg_ctl -D "$DATA_DIR" -l "$LOG" start >/dev/null
+	waited=0
+	while ! pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null; do
+		waited=$((waited + 1))
+		if [ "$waited" -ge 20 ]; then
+			echo "opx-hack: PostgreSQL did not start; see $LOG" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+fi
+
+# Keep the CPU awake: Android suspends the server when the screen is off.
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock
+
+echo "[opx-hack] starting ARTEX in proot-distro $DISTRO"
+exec proot-distro login "$DISTRO" -- "$UBUNTU_LAUNCHER" "$@"
