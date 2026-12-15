@@ -11,6 +11,9 @@ import (
 const (
 	ModeRequired = "required"
 	ModeOff      = "off"
+	// ModeAndroid is the on-device mode used by the Android app: there is no
+	// Docker or runner, agent commands run locally through the app shell.
+	ModeAndroid = "android"
 
 	EnvSandboxMode   = "ARTEX_SANDBOX"
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
@@ -192,7 +195,7 @@ func ModeFromEnv() (string, error) {
 	switch raw {
 	case "", ModeRequired:
 		return ModeRequired, nil
-	case ModeOff:
+	case ModeOff, ModeAndroid:
 		return ModeOff, nil
 	default:
 		return "", fmt.Errorf("invalid %s=%q (want %q or %q)", EnvSandboxMode, raw, ModeRequired, ModeOff)

@@ -1,0 +1,108 @@
+name: Android APK Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ARTEX_VERSION_NAME: "1.0.${{ github.run_number }}"
+  ARTEX_VERSION_CODE: "${{ github.run_number }}"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build web UI (static export)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:static
+          mkdir -p ../server/webui/dist
+          cp -a out/. ../server/webui/dist/
+
+      - name: Build Go backend for Android arm64
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embedui -trimpath \
+            -ldflags "-s -w -X main.version=${ARTEX_VERSION_NAME} -X main.revision=${GITHUB_SHA}" \
+            -o android/app/src/main/jniLibs/arm64-v8a/libartex.so ./cmd/artex
+          rm -rf android/app/src/main/assets/skills
+          mkdir -p android/app/src/main/assets
+          cp -r skills android/app/src/main/assets/skills
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/artex-release.p12"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+            PASS="$KEYSTORE_PASS"
+          else
+            PASS="artex-android"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias artex \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=ARTEX Android,O=OPX,C=BD"
+          fi
+          {
+            echo "ARTEX_KEYSTORE_PATH=$KS"
+            echo "ARTEX_KEYSTORE_PASSWORD=$PASS"
+            echo "ARTEX_KEY_ALIAS=artex"
+            echo "ARTEX_KEY_PASSWORD=$PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        working-directory: android
+        run: gradle --no-daemon assembleRelease
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            APK=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          fi
+          cp "$APK" "dist/artex-android-${ARTEX_VERSION_NAME}.apk"
+          ls -lh dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ github.run_number }}
+          name: ARTEX Android v${{ github.run_number }}
+          body: |
+            ARTEX Android native build ${{ github.run_number }}.
+
+            - Backend: Go engine with SQLite storage (no Docker, no PostgreSQL).
+            - App: WebView shell + foreground service running the engine on 127.0.0.1:8787.
+            - Tools: agent commands run through Android's /system/bin/sh; skills are bundled.
+          files: dist/*.apk
