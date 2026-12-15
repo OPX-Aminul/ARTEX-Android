@@ -89,4 +89,28 @@ Concrete list of extra work:
 
 ## Status
 
-Not started in code. This document and `plan.txt` are the only deliverables so far.
+Implemented in code:
+
+- `db/tools/convert_sqlite_schema.py` generates `db/schema_sqlite.sql` (JSON
+  columns for JSONB/arrays, TIMESTAMP, INTEGER PRIMARY KEY AUTOINCREMENT).
+- `db/sqlcompat.go` + `db/sqlcompat_udf.go` implement the `artexsqlite` driver:
+  placeholder/cast/ILIKE/lock rewrites, JSON column bytes and timestamp scan
+  fixes, slice argument encoding, and scalar functions for arrays, JSON,
+  inet, to_char/date_trunc, regexp_replace, try_inet and advisory locks.
+- `assets.go`, `companies.go`, `tasks.go`, `exploration.go`, `task_outcome.go`,
+  `lessons.go`, `task_archives.go`, `notification.go`, `tools.go`,
+  `intent_schedule.go` and the server tool-schema upgrades were rewritten from
+  PostgreSQL-only syntax (DISTINCT ON, LATERAL, ANY, unnest, `?` operator,
+  `ON CONFLICT ON CONSTRAINT`, `WITH ... UPDATE`, interval, AT TIME ZONE).
+- `db/tools/smoke_sqlite.py` runs the API smoke suite: startup, auth init/login,
+  50+ GET routes, task create/patch, company create, all asset upsert types
+  (including conflict-update merges), task-asset attach and coverage.
+  It passes with 0 failures against a fresh SQLite file.
+
+Not covered yet:
+
+- `db/task_archives.go` archive aggregation still uses `to_jsonb`/`jsonb_agg`
+  queries for the export snapshot; archive creation on SQLite is untested.
+- Some rarely used report/planner queries may still contain PostgreSQL syntax.
+- Triggers/functions from the PostgreSQL schema are not reimplemented; the
+  matching writes were moved to Go where smoke tests touch them.

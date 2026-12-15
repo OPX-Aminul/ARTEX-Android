@@ -114,14 +114,14 @@ Approach: driver-level translation layer (one place), not 2000 manual edits.
 
 10. PHASES
 -----------
-P0  plan.txt (done) + repo skeleton
-P1  SQLite compat layer + schema + migrations + build green
-P2  server smoke run on SQLite
-P3  sandbox.BackendAndroid
-P4  Android app shell (WebView + service + Go binary)
-P5  arm64 tool bundle + templates + wordlists
-P6  GitHub workflow + first APK release
-P7  packs, WebView browser, GPU hash path
+P0  plan.txt (done) + repo skeleton                         DONE
+P1  SQLite compat layer + schema + migrations + build green DONE
+P2  server smoke run on SQLite                              DONE (db/tools/smoke_sqlite.py, 0 fails)
+P3  sandbox.BackendAndroid                                  DONE (mode "android" = off, local /system/bin/sh)
+P4  Android app shell (WebView + service + Go binary)       DONE (android/ Kotlin project)
+P5  arm64 tool bundle + templates + wordlists               PARTIAL (skills bundled; tools use /system/bin/sh)
+P6  GitHub workflow + first APK release                     DONE (.github/workflows/android-release.yml)
+P7  packs, WebView browser, GPU hash path                   PARTIAL (CPU tools via shell; GPU not bundled)
 
 11. BLOCKERS (need user)
 ------------------------
