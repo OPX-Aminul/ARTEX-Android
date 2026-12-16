@@ -24,6 +24,7 @@ android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/
 android/app/src/main/assets/skills/
+android/app/src/main/assets/tools/
 
 # runtime keys and data
 jwt.key

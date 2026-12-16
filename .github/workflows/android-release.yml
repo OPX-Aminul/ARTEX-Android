@@ -67,6 +67,9 @@ jobs:
           mkdir -p android/app/src/main/assets
           cp -r skills android/app/src/main/assets/skills
 
+      - name: Bundle arm64 tools, templates and wordlists
+        run: bash scripts/bundle_android_tools.sh
+
       - name: Use fixed release signing key
         run: |
           test -f android/opx-release.p12

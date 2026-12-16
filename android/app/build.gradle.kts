@@ -56,6 +56,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Bundled tools are prebuilt Go/musl binaries; never strip them.
+            keepDebugSymbols += "**/*.so"
         }
     }
 }

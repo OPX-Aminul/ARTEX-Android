@@ -16,6 +16,7 @@ import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.system.Os
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -136,33 +137,19 @@ class BackendService : Service() {
 
         EngineState.update("Extracting bundled skills", 10, "Reading package assets")
         val skillsDir = File(files, "skills")
-        val skillAssets = listAssets("skills")
-        val markerValue = "${versionName()}-${skillAssets.size}"
-        val marker = File(files, "skills.version")
-        val markerOk = marker.exists() && marker.readText().trim() == markerValue
-        if (!skillsDir.exists() || !markerOk) {
-            skillsDir.mkdirs()
-            var done = 0
-            for (item in skillAssets) {
-                val out = File(skillsDir, item.second)
-                out.parentFile?.mkdirs()
-                assets.open(item.first).use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
-                }
-                done++
-                if (done == skillAssets.size || done % 2 == 0) {
-                    val pct = 10 + (done * 25 / max(1, skillAssets.size))
-                    EngineState.update("Extracting bundled skills", pct, "${item.second} ($done/${skillAssets.size})")
-                }
-            }
-            marker.writeText(markerValue)
-            appendLog("extracted skills: ${skillAssets.size} files -> ${skillsDir.absolutePath}")
-        } else {
-            EngineState.update("Bundled skills ready", 35, "${skillAssets.size} files")
-            appendLog("skills already extracted: ${skillAssets.size} files")
-        }
+        extractAssetTree("skills", skillsDir, File(files, "skills.version"), "Extracting bundled skills", 10, 16)
 
-        EngineState.update("Preparing secure network settings", 40)
+        EngineState.update("Extracting bundled tools", 26, "Reading package assets")
+        val toolsDir = File(files, "tools")
+        extractAssetTree("tools", toolsDir, File(files, "tools.version"), "Extracting bundled tools", 26, 16)
+
+        EngineState.update("Preparing bundled tools", 43, "Command wrappers")
+        val binDir = File(files, "bin").apply { mkdirs() }
+        val tools = writeToolWrappers(binDir)
+        appendLog("bundled tools (${tools.size}): ${tools.joinToString(", ")}")
+        appendLog("wrapper dir: ${binDir.absolutePath}")
+
+        EngineState.update("Preparing secure network settings", 45)
         val certBundle = File(files, "cacerts.pem")
         val certCount = buildCertBundle(certBundle)
         appendLog("system CA bundle: ${certBundle.absolutePath} certs=$certCount")
@@ -178,7 +165,7 @@ class BackendService : Service() {
         val pb = ProcessBuilder(
             bin.absolutePath,
             "-addr", "127.0.0.1:8787",
-            "-proxy", "",
+            "-proxy", "127.0.0.1:8788",
             "-data", dataDir.absolutePath,
             "-exec-uid", "-1",
             "-exec-gid", "-1",
@@ -195,15 +182,21 @@ class BackendService : Service() {
         env["ARTEX_ALLOW_UNISOLATED"] = "1"
         env["ARTEX_SANDBOX"] = "off"
         env["ARTEX_NO_AUTH"] = "1"
+        env["ARTEX_TOOLS_DIR"] = toolsDir.absolutePath
+        env["ARTEX_WORDLISTS"] = File(toolsDir, "wordlists").absolutePath
+        env["NMAPDIR"] = File(toolsDir, "nmap").absolutePath
+        env["NUCLEI_TEMPLATES_DIR"] = File(toolsDir, "nuclei-templates").absolutePath
         if (certCount > 0) {
             env["SSL_CERT_FILE"] = certBundle.absolutePath
+            env["CURL_CA_BUNDLE"] = certBundle.absolutePath
         }
         if (dnsServers.isNotEmpty()) {
             env["ARTEX_DNS_SERVERS"] = dnsServers.joinToString(",")
         }
-        env["PATH"] = "/system/bin:/system/xbin:/vendor/bin:/product/bin"
+        // files/bin holds wrappers for the bundled tools and a bash -> sh shim.
+        env["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin:/vendor/bin:/product/bin"
 
-        appendLog("starting engine on 127.0.0.1:8787")
+        appendLog("starting engine on 127.0.0.1:8787 (recording proxy 127.0.0.1:8788)")
         val p = pb.start()
         proc = p
         thread(name = "opx-engine-log") { pumpOutput(p) }
@@ -303,6 +296,85 @@ class BackendService : Service() {
         }
         walk(prefix, "")
         return out
+    }
+
+    private fun writeWrapper(file: File, script: String) {
+        try {
+            file.writeText(script)
+            Os.chmod(file.absolutePath, 493) // 0755
+        } catch (_: Exception) {
+            try {
+                file.setExecutable(true, false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // Writes one wrapper per bundled tool in nativeLibraryDir (lib<tool>.so -> <tool>)
+    // and a bash shim, because Android ships sh and has no bash.
+    private fun writeToolWrappers(binDir: File): List<String> {
+        val names = ArrayList<String>()
+        val nativeDir = File(applicationInfo.nativeLibraryDir)
+        val libs = nativeDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+        for (f in libs) {
+            val n = f.name
+            if (!n.startsWith("lib") || !n.endsWith(".so") || n.length <= 6) continue
+            val tool = n.substring(3, n.length - 3)
+            if (tool == "artex") continue
+            try {
+                f.setExecutable(true, false)
+            } catch (_: Exception) {
+            }
+            writeWrapper(File(binDir, tool), "#!/system/bin/sh\nexec \"${f.absolutePath}\" \"\$@\"\n")
+            names.add(tool)
+        }
+        writeWrapper(
+            File(binDir, "bash"),
+            "#!/system/bin/sh\n" +
+                "if [ \"\$1\" = \"-c\" ]; then\n" +
+                "  shift\n" +
+                "  exec /system/bin/sh -c \"\$1\"\n" +
+                "fi\n" +
+                "exec /system/bin/sh \"\$@\"\n",
+        )
+        return names
+    }
+
+    // Copies an asset tree into app storage with progress and a version marker so
+    // a later app version extracts it again only when the bundled set changed.
+    private fun extractAssetTree(
+        prefix: String,
+        destDir: File,
+        markerFile: File,
+        label: String,
+        startPct: Int,
+        spanPct: Int,
+    ): Int {
+        val items = listAssets(prefix)
+        val markerValue = "${versionName()}-${items.size}-$prefix"
+        val markerOk = markerFile.exists() && markerFile.readText().trim() == markerValue
+        if (markerOk && destDir.exists()) {
+            EngineState.update("$label ready", startPct + spanPct, "${items.size} files")
+            appendLog("$prefix already extracted: ${items.size} files")
+            return items.size
+        }
+        destDir.mkdirs()
+        var done = 0
+        for (item in items) {
+            val out = File(destDir, item.second)
+            out.parentFile?.mkdirs()
+            assets.open(item.first).use { input ->
+                out.outputStream().use { output -> input.copyTo(output) }
+            }
+            done++
+            if (done == items.size || items.size <= 60 || done % 25 == 0) {
+                val pct = startPct + (done * spanPct / max(1, items.size))
+                EngineState.update(label, pct, "${item.second} ($done/${items.size})")
+            }
+        }
+        markerFile.writeText(markerValue)
+        appendLog("extracted $prefix: ${items.size} files -> ${destDir.absolutePath}")
+        return items.size
     }
 
     private fun buildCertBundle(out: File): Int {
