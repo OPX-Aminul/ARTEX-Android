@@ -80,7 +80,7 @@ P3  Android sandbox mode                                      DONE
 P4  Android app shell (WebView + service + Go binary)         DONE
 P5  arm64 tool bundle + templates + wordlists                 DONE (15 static arm64 tools in jniLibs + wrappers in files/bin + bash->sh shim; nmap data, wordlists, nuclei templates in assets/tools; script scripts/bundle_android_tools.sh; android-tools skill)
 P6  GitHub workflow + APK release                             DONE
-P7  packs, WebView browser, GPU hash path                     PARTIAL (CPU tools bundled; recording proxy on 127.0.0.1:8788; WebView browser/Playwright MCP and GPU hash not bundled; no Python tools)
+P7  packs, WebView browser, GPU hash path                     PARTIAL (CPU tools bundled; recording proxy on 127.0.0.1:8788; WebFetch returns JS/CSS assets as text and Bash+curl handles POST/headers; WebView browser/Playwright MCP and GPU hash not bundled; no Python tools)
 P8  engine exec fix, live progress/log, public log, fixed
     signing key, icon, no runtime permissions, repo cleanup,
     rename to OPX Damm                                        DONE (needs real-phone check)

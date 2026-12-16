@@ -40,6 +40,20 @@ Data paths (environment variables are set for every shell):
   `-update-templates`; pass `-duc` so nuclei does not check for updates.
 - `$ARTEX_WORDLISTS` – `common.txt`, `raft-small-words.txt`, `subdomains.txt`
 
+## Fetching JS, payloads and POST requests
+
+There is no browser and no Node on the phone. To read JavaScript bundles, API
+clients, source maps or JSON:
+
+- Call `WebFetch` on the `.js` / `.css` / `.map` URL directly. OPX Damm allows
+  these static-asset URLs and returns the raw text (through the recording
+  proxy). Save the text with `Write` or `curl`, then search it for endpoints
+  and payload fields with `rg`/`Grep`.
+- Use `Bash` + `curl` for POST/PUT/DELETE, custom headers, cookies and
+  JSON bodies. Include the body as `-d`/`--data` or `-H 'Content-Type: ...'`.
+- If `bash` or `curl` is missing, the app is older than v1.0.6 (OPX Damm
+  `opx-v6`). Tell the operator to install the newest APK.
+
 ## Network path and DNS (important)
 
 All agent shell commands inherit `HTTP_PROXY` / `HTTPS_PROXY` pointing to the

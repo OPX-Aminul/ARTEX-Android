@@ -2,8 +2,17 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/url"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -47,6 +56,12 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	}
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
+	// Norma's WebFetch refuses static-asset URLs (.js, .css, .json is allowed,
+	// source maps). On Android there is no browser and no Node, so the API client
+	// or JS bundle found in a page is often the only way to discover endpoints
+	// and request payloads. Fetch those URLs here with the same proxy, CA,
+	// redirect check and pinned dialer, and let page fetches stay on Norma.
+	webFetch = staticAssetFetch{CoreTool: webFetch, client: newStaticAssetClient(proxy, caCert, dialer, checkRedirect)}
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if SandboxRequired() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn}
@@ -90,4 +105,117 @@ func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 func NewWebFetchTool(ctx context.Context, proxy, caCert string) actool.CoreTool {
 	tools := withWebFetch(ctx, nil, proxy, caCert)
 	return tools[len(tools)-1]
+}
+
+// staticAssetExts are URL extensions that norma's WebFetch refuses. The Android
+// wrapper fetches them as raw text (JavaScript bundles, styles, source maps).
+var staticAssetExts = map[string]bool{
+	".js": true, ".mjs": true, ".cjs": true, ".css": true, ".map": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true,
+	".webp": true, ".avif": true, ".ico": true, ".bmp": true,
+	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+	".wasm": true, ".mp4": true, ".webm": true, ".mp3": true, ".wav": true, ".ogg": true,
+}
+
+func staticAssetExt(rawURL string) string {
+	path := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		path = u.Path
+	}
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		path = path[i+1:]
+	}
+	dot := strings.LastIndexByte(path, '.')
+	if dot < 0 {
+		return ""
+	}
+	if ext := strings.ToLower(path[dot:]); staticAssetExts[ext] {
+		return ext
+	}
+	return ""
+}
+
+const maxStaticAssetFetchBytes = 2 << 20
+
+// staticAssetFetch delegates ordinary fetches to norma's WebFetch and answers
+// static-asset URLs (which norma rejects) with a bounded raw-text GET.
+type staticAssetFetch struct {
+	actool.CoreTool
+	client *http.Client
+}
+
+func (t staticAssetFetch) Description() string {
+	return "Fetches an HTTP(S) page, API response, or a text asset (including JavaScript, JSON, CSS and source maps) and returns it. HTML is converted to Markdown; other text is returned as-is. Set `extract=true` for HTML to list comments, scripts, endpoints, forms and meta tags. Large responses may be truncated. This makes an external network request."
+}
+
+func (t staticAssetFetch) InputSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"url":     map[string]any{"type": "string", "description": "The absolute http(s) URL to fetch, including .js/.css/API URLs."},
+			"extract": map[string]any{"type": "boolean", "description": "For HTML: append a RECON section preserving comments, scripts, endpoints, forms and meta tags."},
+		},
+		"required": []any{"url"},
+	}
+}
+
+func (t staticAssetFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(input, &in) != nil || strings.TrimSpace(in.URL) == "" || staticAssetExt(in.URL) == "" {
+		return t.CoreTool.Call(ctx, input, tc)
+	}
+	if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		return actool.Errorf("Error: url must start with http:// or https://"), nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
+	if err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
+	req.Header.Set("user-agent", "norma/0.4")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return actool.Errorf("Error fetching URL: " + err.Error()), nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxStaticAssetFetchBytes))
+	header := fmt.Sprintf("[%d %s] %s\n", resp.StatusCode, http.StatusText(resp.StatusCode), in.URL)
+	out := header + strings.TrimSpace(string(body))
+	if len(out) > 50000 {
+		out = out[:50000] + "\n[truncated]"
+	}
+	if tc != nil {
+		out = actool.Capture(tc, out)
+	}
+	return actool.Text(out), nil
+}
+
+// newStaticAssetClient builds the HTTP client for static-asset fetches with the
+// same proxy, CA trust, redirect check and pinned dialer as WebFetch.
+func newStaticAssetClient(proxy, caCert string, dial func(ctx context.Context, network, addr string) (net.Conn, error), checkRedirect func(*http.Request, []*http.Request) error) *http.Client {
+	tr := &http.Transport{DialContext: dial, DisableKeepAlives: dial != nil}
+	if proxy != "" {
+		raw := proxy
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if pu, err := url.Parse(raw); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	if caCert != "" {
+		if pem, err := os.ReadFile(caCert); err == nil {
+			pool, _ := x509.SystemCertPool()
+			if pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if pool.AppendCertsFromPEM(pem) {
+				tr.TLSClientConfig = &tls.Config{RootCAs: pool}
+			}
+		}
+	}
+	return &http.Client{Transport: tr, CheckRedirect: checkRedirect}
 }

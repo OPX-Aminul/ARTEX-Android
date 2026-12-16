@@ -31,6 +31,7 @@ The APK carries static arm64 binaries that run on the phone without root or Term
 - Scanners and HTTP tools: `nmap`, `nuclei`, `subfinder`, `httpx`, `dnsx`, `katana`, `tlsx`, `ffuf`, `gobuster`, `curl`, `jq`, `nc`, `socat`, `xxd`, `rg`.
 - Data: nmap services, probes and NSE scripts (`$NMAPDIR`); bundled nuclei templates v10.5.4 (`$NUCLEI_TEMPLATES_DIR`); wordlists `common.txt`, `raft-small-words.txt`, `subdomains.txt` (`$ARTEX_WORDLISTS`).
 - The agent shell gets `HTTP_PROXY`/`HTTPS_PROXY` for the engine's recording proxy on `127.0.0.1:8788`, so HTTP tools resolve names through Android DNS and their traffic is recorded.
+- `WebFetch` returns raw text for JavaScript/CSS/source-map URLs too, so API clients and payload fields can be read without a browser. Use `curl` in `Bash` for POST bodies and custom headers.
 - Limits: no root means nmap uses `-sT` connect scan (no SYN/UDP/OS detection); `sqlmap`, `nikto`, `bbot`, `ghidra`, `jadx`, `hydra` and `hashcat` need Python/Java/GPU and are not bundled; tools that resolve hostnames themselves must be given an IP or a resolver flag (see the `android-tools` skill).
 - Tools are refreshed from pinned upstream releases by `scripts/bundle_android_tools.sh` during the CI build.
 
