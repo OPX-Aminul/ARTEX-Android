@@ -16,6 +16,8 @@ Go to [Releases](https://github.com/OPX-Aminul/OPX-Damm/releases) and download t
 
 On first start the app extracts the bundled skills and starts the engine. The screen shows each step, the progress, and the live engine log.
 
+No login is needed. The app has no setup token, no password and no sign-in screen. It opens the main UI directly (`ARTEX_NO_AUTH=1`).
+
 ## Log file and data
 
 - The engine log is saved to **`Download/OPX Damm/artex.log`** in your phone storage. Open any file manager and go to **Downloads → OPX Damm → artex.log**. No storage permission is needed.

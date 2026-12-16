@@ -278,6 +278,11 @@ func (s *Server) sessionOK(token string) bool {
 // store could not be read; the token is rejected then too, and a caller that
 // can ask the client to retry answers 503 instead of 401.
 func (s *Server) checkSession(token string) (*sessionClaims, error) {
+	// Local single-user mode (OPX Damm Android app): every request is the local
+	// operator. No password, no setup token, no login screen.
+	if s.noAuth {
+		return &sessionClaims{RegisteredClaims: jwt.RegisteredClaims{Subject: artexUsername}}, nil
+	}
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return nil, nil
 	}
@@ -769,6 +774,11 @@ func isLoopbackHost(host string) bool {
 // operator's session through a cookie the browser attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.noAuth {
+			claims := &sessionClaims{RegisteredClaims: jwt.RegisteredClaims{Subject: artexUsername}}
+			h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionClaimsKey{}, claims)))
+			return
+		}
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
 			h.ServeHTTP(w, r)
@@ -797,6 +807,10 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
+	if s.noAuth {
+		writeJSON(w, 200, map[string]any{"initialized": true, "no_auth": true})
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -826,6 +840,10 @@ var setupTokenOut io.Writer = os.Stderr
 // The token goes to stderr directly, not through the standard logger: the log
 // sink keeps every line for /api/logs and persists it.
 func (s *Server) initSetupToken() {
+	if s.noAuth {
+		log.Printf("[auth] no-auth mode: password and setup token are disabled")
+		return
+	}
 	if s.m == nil || s.m.pg == nil {
 		return
 	}

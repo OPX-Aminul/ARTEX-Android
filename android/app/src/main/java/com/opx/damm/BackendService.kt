@@ -194,6 +194,7 @@ class BackendService : Service() {
         env["ARTEX_SKILL_DIR"] = skillsDir.absolutePath
         env["ARTEX_ALLOW_UNISOLATED"] = "1"
         env["ARTEX_SANDBOX"] = "off"
+        env["ARTEX_NO_AUTH"] = "1"
         if (certCount > 0) {
             env["SSL_CERT_FILE"] = certBundle.absolutePath
         }

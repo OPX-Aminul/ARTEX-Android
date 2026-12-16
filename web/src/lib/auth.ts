@@ -29,8 +29,10 @@ export function clearSession(): void {
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
-    // Mock demo: no real login; return a fake token so the route guard allows going straight into the main UI.
-    return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
+    // OPX Damm local build: no login. A fixed marker lets the client-side route
+    // guard open the main UI directly; the local backend runs with
+    // ARTEX_NO_AUTH=1 and accepts requests without a session.
+    return localStorage.getItem(TOKEN_KEY) ?? "local-session";
   },
 
   setToken(token: string): void {

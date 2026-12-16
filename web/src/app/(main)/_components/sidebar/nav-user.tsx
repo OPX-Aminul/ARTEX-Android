@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { EllipsisVertical, KeyRound, LogOut, Monitor, Moon, Settings, Sun, UserRound } from "lucide-react";
+import { EllipsisVertical, Monitor, Moon, Settings, Sun, UserRound } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -17,12 +17,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
-import { signOut } from "@/lib/api-fetch";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import type { ThemeMode } from "@/lib/preferences/theme";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
-import { ChangePasswordDialog } from "./change-password-dialog";
 import { LayoutControls } from "./layout-controls";
 
 const THEME_MODES = [
@@ -41,7 +39,6 @@ export function NavUser({
   };
 }) {
   const { isMobile } = useSidebar();
-  const [pwOpen, setPwOpen] = React.useState(false);
   const [prefsOpen, setPrefsOpen] = React.useState(false);
   // Set by the Preferences item. The panel opens only once the menu has closed
   // (onCloseAutoFocus): opened earlier, the menu's own closing click and focus
@@ -54,12 +51,6 @@ export function NavUser({
     const mode = value as ThemeMode;
     setThemeMode(mode);
     void persistPreference("theme_mode", mode);
-  }
-
-  function handleLogout() {
-    // Revokes the session, clears the token and cookie, then a hard navigation
-    // to /login so the route guard reads the cleared cookie.
-    void signOut();
   }
 
   return (
@@ -132,20 +123,10 @@ export function NavUser({
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setPwOpen(true)}>
-              <KeyRound />
-              {t("Change password")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive">
-              <LogOut />
-              {t("Sign out")}
-            </DropdownMenuItem>
+            {/* OPX Damm local build: no password and no sign out. */}
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
-      <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
     </SidebarMenu>
   );
 }
